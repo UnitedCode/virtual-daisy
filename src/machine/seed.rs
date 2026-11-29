@@ -545,6 +545,9 @@ impl Seed {
         Ok(r)
     }
     fn update_carrier(&mut self) -> Result<(), &'static str> {
+        if self.carrier.is_none() {
+            return Ok(());
+        }
         let outputs = self.outputs()?;
         if let Some(carrier) = &mut self.carrier {
             let pins = carrier.pins(&outputs, self.now);

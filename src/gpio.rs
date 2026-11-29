@@ -5,6 +5,7 @@ pub struct Gpio {
     external_mask: u16,
     external_levels: u16,
     alternate: [u16; 16],
+    input_levels: Option<u32>,
     lock_phase: u8,
     lock_candidate: u16,
     locked: u16,
@@ -15,10 +16,12 @@ impl Gpio {
         if pin < 16 {
             self.external_mask &= !(1 << pin);
             self.external_levels &= !(1 << pin);
+            self.input_levels = None;
         }
     }
     pub fn reset(&mut self, port: u32) {
         self.registers = [0; 10];
+        self.input_levels = None;
         self.lock_phase = 0;
         self.lock_candidate = 0;
         self.locked = 0;
@@ -38,7 +41,10 @@ impl Gpio {
             0
         };
     }
-    pub fn input(&self) -> u32 {
+    pub(crate) fn input(&mut self) -> u32 {
+        if let Some(value) = self.input_levels {
+            return value;
+        }
         let mut value = 0;
         for pin in 0..16 {
             let mode = (self.registers[0] >> (pin * 2)) & 3;
@@ -63,6 +69,7 @@ impl Gpio {
                 value |= 1 << pin;
             }
         }
+        self.input_levels = Some(value);
         value
     }
     pub fn alternate(&mut self, pin: u32, af: u32, high: bool) {
@@ -72,6 +79,7 @@ impl Gpio {
             } else {
                 self.alternate[af as usize] &= !(1 << pin);
             }
+            self.input_levels = None;
         }
     }
     pub fn drive(&mut self, pin: u32, high: bool) {
@@ -82,6 +90,7 @@ impl Gpio {
             } else {
                 self.external_levels &= !(1 << pin);
             }
+            self.input_levels = None;
         }
     }
     pub fn read(&mut self, offset: u64) -> Result<u32, &'static str> {
@@ -151,6 +160,7 @@ impl Gpio {
                     (self.registers[index] & locked_bits) | (value & !locked_bits);
             }
         }
+        self.input_levels = None;
         Ok(())
     }
 }
