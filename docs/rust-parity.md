@@ -1130,3 +1130,11 @@ bytes. A burst with a 2,656.25 ns frame period completes at 2,657, 5,313,
 7,969 and 10,625 ns. The tests check transmit, receive refills, and a transmit
 FIFO flush followed by a refill. The 31,250 baud MIDI deadline is still
 320,000 ns per frame at the tested clock and divisor.
+
+### TIM2 exact update deadline (v0.2.56)
+
+TIM2 uses the RCC clock ratio and carries partial kernel ticks across host
+steps. At 192 MHz with ARR=191, the update interrupt now asserts at 1,000 ns
+whether the scheduler advances in one step or 1,000 individual nanoseconds.
+The regression also checks a fractional kernel clock, the prescaler, and the
+deadline immediately before an update. A gated timer supplies no wake deadline.

@@ -1,8 +1,15 @@
 //! TIM2 internal-clock up-counter and update interrupt.
+use crate::clock::Rate;
+
+const NS_PER_SECOND: u128 = 1_000_000_000;
+
 pub struct Timer {
     regs: [u32; 21],
-    // Kernel-clock cycles left in the prescaler, before division by PSC+1.
-    ticks: f64,
+    // Full kernel ticks waiting in the prescaler, and the fractional
+    // kernel tick scaled by the clock ratio's denominator times 1e9.
+    ticks: u32,
+    fraction: u128,
+    frequency_denominator: u64,
     psc: u32,
     arr: u32,
     counter: u32,
@@ -13,7 +20,9 @@ impl Default for Timer {
         regs[11] = u32::MAX;
         Self {
             regs,
-            ticks: 0.,
+            ticks: 0,
+            fraction: 0,
+            frequency_denominator: 1,
             psc: 0,
             arr: u32::MAX,
             counter: 0,
@@ -56,7 +65,8 @@ impl Timer {
                 }
                 if value & 1 != 0 {
                     self.counter = 0;
-                    self.ticks = 0.0;
+                    self.ticks = 0;
+                    self.fraction = 0;
                     self.update(false);
                 }
             }
@@ -94,48 +104,80 @@ impl Timer {
         }) + 1
             - u64::from(self.counter)
     }
-    pub fn advance(&mut self, ns: u64, hz: f64) {
-        if self.regs[0] & 1 == 0 || self.arr == 0 || hz <= 0.0 {
+    fn fraction_at(&self, denominator: u64) -> u128 {
+        if denominator == self.frequency_denominator {
+            return self.fraction;
+        }
+        let from = u128::from(self.frequency_denominator);
+        let to = u128::from(denominator);
+        // Preserve the partial tick across clock changes. Split the
+        // multiplication so large divisors cannot overflow the intermediate.
+        (self.fraction / from) * to + (self.fraction % from) * to / from
+    }
+
+    pub fn advance(&mut self, ns: u64, rate: Option<Rate>) {
+        let Some(rate) = rate.filter(|r| r.numerator != 0) else {
+            return;
+        };
+        if self.regs[0] & 1 == 0 || self.arr == 0 {
             return;
         }
-        self.ticks += ns as f64 * hz / 1e9;
-        let divider = f64::from(self.psc) + 1.;
-        let steps = (self.ticks / divider) as u64;
-        let distance = self.until_overflow();
+        let scale = u128::from(rate.denominator) * NS_PER_SECOND;
+        let phase =
+            self.fraction_at(rate.denominator) + u128::from(ns) * u128::from(rate.numerator);
+        let mut ticks = u128::from(self.ticks) + phase / scale;
+        self.fraction = phase % scale;
+        self.frequency_denominator = rate.denominator;
+        let divider = u128::from(self.psc) + 1;
+        let steps = ticks / divider;
+        let distance = u128::from(self.until_overflow());
         if steps < distance {
-            self.ticks -= steps as f64 * divider;
+            self.ticks = (ticks % divider) as u32;
             self.counter = self.counter.wrapping_add(steps as u32);
             return;
         }
-        self.ticks -= distance as f64 * divider;
+        ticks -= distance * divider;
         self.counter = 0;
         self.update(true);
         if self.regs[0] & 1 == 0 || self.arr == 0 {
-            self.ticks = 0.;
+            self.ticks = 0;
+            self.fraction = 0;
             return;
         }
         // After the first boundary, PSC/ARR are stable until the next MMIO
         // write. Batch further wraps without iterating over every clock edge.
-        let divider = f64::from(self.psc) + 1.;
-        let steps = (self.ticks / divider) as u64;
-        self.ticks -= steps as f64 * divider;
-        self.counter = (steps % (u64::from(self.arr) + 1)) as u32;
+        let divider = u128::from(self.psc) + 1;
+        self.ticks = (ticks % divider) as u32;
+        self.counter = ((ticks / divider) % (u128::from(self.arr) + 1)) as u32;
     }
     pub fn irq(&self) -> bool {
         self.regs[4] & self.regs[3] & 1 != 0
     }
-    pub fn next_ns(&self, hz: f64) -> Option<u64> {
-        if self.regs[0] & 1 == 0 || self.arr == 0 || hz <= 0.0 {
+    pub fn next_ns(&self, rate: Option<Rate>) -> Option<u64> {
+        let rate = rate.filter(|r| r.numerator != 0)?;
+        if self.regs[0] & 1 == 0 || self.arr == 0 {
             return None;
         }
-        let ticks = self.until_overflow() as f64 * (f64::from(self.psc) + 1.0) - self.ticks;
-        Some((ticks * 1e9 / hz).ceil().max(1.0) as u64)
+        let ticks =
+            u128::from(self.until_overflow()) * (u128::from(self.psc) + 1) - u128::from(self.ticks);
+        let scale = u128::from(rate.denominator) * NS_PER_SECOND;
+        let remaining = ticks
+            .checked_mul(scale)?
+            .saturating_sub(self.fraction_at(rate.denominator));
+        let ns = remaining.div_ceil(u128::from(rate.numerator)).max(1);
+        Some(u64::try_from(ns).unwrap_or(u64::MAX))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::Timer;
+    use crate::clock::Rate;
+
+    const MHZ: Option<Rate> = Some(Rate {
+        numerator: 1_000_000,
+        denominator: 1,
+    });
     fn configured(cr1: u32) -> Timer {
         let mut t = Timer::default();
         t.write(0x2c, 9).unwrap();
@@ -149,12 +191,12 @@ mod tests {
         let mut t = configured(1 | 2 | 128);
         t.write(0x28, 1).unwrap();
         t.write(0x2c, 19).unwrap();
-        t.advance(5000, 1_000_000.);
+        t.advance(5000, MHZ);
         assert_eq!(t.read(0x24).unwrap(), 5);
         t.write(0x14, 1).unwrap();
         assert_eq!(t.read(0x24).unwrap(), 0);
         assert_eq!(t.read(0x10).unwrap(), 0, "UDIS suppresses software UIF");
-        t.advance(15_000, 1_000_000.);
+        t.advance(15_000, MHZ);
         assert_eq!(t.read(0x24).unwrap(), 5, "UDIS retains old PSC/ARR");
         assert_eq!(t.read(0x10).unwrap(), 0);
     }
@@ -163,16 +205,16 @@ mod tests {
         let mut t = configured(1 | 128);
         t.write(0x28, 1).unwrap();
         t.write(0x2c, 19).unwrap();
-        t.advance(15_000, 1_000_000.);
+        t.advance(15_000, MHZ);
         assert_eq!(t.read(0x24).unwrap(), 2);
-        assert_eq!(t.next_ns(1_000_000.), Some(35_000));
-        t.advance(35_000, 1_000_000.);
+        assert_eq!(t.next_ns(MHZ), Some(35_000));
+        t.advance(35_000, MHZ);
         assert_eq!(t.read(0x24).unwrap(), 0);
     }
     #[test]
     fn one_pulse_stops_at_first_update_without_counting_remaining_time() {
         let mut t = configured(1 | 8);
-        t.advance(35_000, 1_000_000.);
+        t.advance(35_000, MHZ);
         assert_eq!(t.read(0x24).unwrap(), 0);
         assert_eq!(t.read(0).unwrap() & 1, 0);
         assert_eq!(t.read(0x10).unwrap(), 1);
@@ -180,7 +222,7 @@ mod tests {
     #[test]
     fn disabled_updates_do_not_stop_one_pulse() {
         let mut t = configured(1 | 2 | 8);
-        t.advance(35_000, 1_000_000.);
+        t.advance(35_000, MHZ);
         assert_eq!(t.read(0x24).unwrap(), 5);
         assert_eq!(t.read(0).unwrap() & 1, 1);
     }
@@ -192,10 +234,10 @@ mod tests {
         t.write(0x14, 1).unwrap();
         assert_eq!(t.read(0x10).unwrap(), 0);
         t.write(0, 1 | 4 | 128).unwrap();
-        t.advance(39_000, 1_000_000.);
+        t.advance(39_000, MHZ);
         assert_eq!(t.read(0x24).unwrap(), 19);
         assert_eq!(t.read(0x10).unwrap(), 0);
-        t.advance(1000, 1_000_000.);
+        t.advance(1000, MHZ);
         assert_eq!(t.read(0x10).unwrap(), 1);
     }
     #[test]
@@ -205,9 +247,9 @@ mod tests {
         assert_eq!(t.read(0x24).unwrap(), 1 << 31);
         t.write(0x10, 0).unwrap();
         t.write(0x2c, 0).unwrap();
-        t.advance(100_000, 1_000_000.);
+        t.advance(100_000, MHZ);
         assert_eq!(t.read(0x24).unwrap(), 0);
-        assert_eq!(t.next_ns(1_000_000.), None);
+        assert_eq!(t.next_ns(MHZ), None);
     }
     #[test]
     fn batching_does_not_move_a_pending_prescaler_change() {
@@ -217,11 +259,42 @@ mod tests {
             t.write(0x28, 2).unwrap();
             t.write(0x2c, 4).unwrap();
         }
-        whole.advance(61_000, 1_000_000.);
+        whole.advance(61_000, MHZ);
         for _ in 0..61 {
-            split.advance(1000, 1_000_000.);
+            split.advance(1000, MHZ);
         }
         assert_eq!(whole.read(0x24).unwrap(), split.read(0x24).unwrap());
-        assert_eq!(whole.next_ns(1_000_000.), split.next_ns(1_000_000.));
+        assert_eq!(whole.next_ns(MHZ), split.next_ns(MHZ));
+    }
+
+    #[test]
+    fn exact_update_is_independent_of_host_step_size() {
+        for (rate, reload, deadline) in [
+            (Rate::new(192_000_000, 1), 191, 1_000),
+            (Rate::new(500_000_000, 3), 4, 30),
+        ] {
+            let rate = Some(rate);
+            let mut whole = Timer::default();
+            let mut split = Timer::default();
+            for t in [&mut whole, &mut split] {
+                t.write(0x2c, reload).unwrap();
+                t.write(0xc, 1).unwrap();
+                t.write(0, 1).unwrap();
+                assert_eq!(t.next_ns(rate), Some(deadline));
+            }
+            whole.advance(deadline, rate);
+            for _ in 0..deadline - 1 {
+                split.advance(1, rate);
+            }
+            assert!(!split.irq());
+            assert_eq!(split.read(0x24).unwrap(), reload);
+            assert_eq!(split.next_ns(rate), Some(1));
+            split.advance(1, rate);
+            for t in [&whole, &split] {
+                assert!(t.irq());
+                assert_eq!(t.read(0x24).unwrap(), 0);
+                assert_eq!(t.next_ns(rate), Some(deadline));
+            }
+        }
     }
 }
