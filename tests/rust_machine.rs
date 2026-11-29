@@ -158,6 +158,30 @@ fn rcc_enable_aliases_share_clock_gates_and_reset_values() {
 }
 
 #[test]
+fn tim2_compare_interrupt_wakes_firmware_before_the_counter_wraps() {
+    const TIM2: u32 = 0x40000000;
+    let mut code = firmware();
+    code.resize(0xd8, 0);
+    code[0x80..0x84].copy_from_slice(&[0x30, 0xbf, 0xfe, 0xe7]); // WFI; b .
+    code[0xb0..0xb4].copy_from_slice(&0x080000c1u32.to_le_bytes()); // IRQ28 vector.
+    code[0xc0..0xc8].copy_from_slice(&[3, 0x48, 4, 0x49, 1, 0x60, 0xfe, 0xe7]);
+    code[0xd0..0xd4].copy_from_slice(&0x20000000u32.to_le_bytes());
+    code[0xd4..0xd8].copy_from_slice(&0x12345678u32.to_le_bytes());
+    let mut m = Machine::from_binary(Board::Rev5, &code).unwrap();
+    m.write32(0xe000e100, 1 << 28).unwrap(); // Enable TIM2 in NVIC.
+    m.write32(0x580244e8, 1).unwrap();
+    m.write32(TIM2 + 0x2c, 6399).unwrap(); // 100 us at 64 MHz.
+    m.write32(TIM2 + 0x34, 640).unwrap(); // 10 us.
+    m.write32(TIM2 + 0xc, 1 << 1).unwrap(); // CC1IE only.
+    m.write32(TIM2, 1).unwrap();
+    m.run_until(9000, 1000).unwrap();
+    assert_eq!(m.read32(0x20000000).unwrap(), 0);
+    m.run_until(12_000, 1000).unwrap();
+    assert_eq!(m.read32(0x20000000).unwrap(), 0x12345678);
+    assert_eq!(m.read32(TIM2 + 0x10).unwrap() & 3, 1 << 1);
+}
+
+#[test]
 fn i2c_reload_keeps_a_single_carrier_write_and_busy_until_stop() {
     use std::{cell::RefCell, rc::Rc};
     use virtual_daisy::machine::{Carrier, Error};

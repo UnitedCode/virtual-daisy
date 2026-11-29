@@ -1,7 +1,8 @@
-//! TIM2 internal-clock up-counter and update interrupt.
+//! TIM2 internal-clock up-counter, update and output-compare interrupts.
 use crate::clock::Rate;
 
 const NS_PER_SECOND: u128 = 1_000_000_000;
+const COMPARE_FLAGS: u32 = 0x1e;
 
 pub struct Timer {
     regs: [u32; 21],
@@ -48,8 +49,8 @@ impl Timer {
         if matches!(offset, 4 | 8 | 0x18 | 0x1c | 0x20) && value != 0 {
             return Err("TIM2 trigger/capture/output modes are unsupported");
         }
-        if offset == 0xc && value & !1 != 0 {
-            return Err("TIM2 only supports update interrupts");
+        if offset == 0xc && value & !(1 | COMPARE_FLAGS) != 0 {
+            return Err("TIM2 supports update and compare interrupts");
         }
         match offset {
             0 => {
@@ -60,8 +61,8 @@ impl Timer {
             }
             0x10 => self.regs[4] &= value,
             0x14 => {
-                if value & !1 != 0 {
-                    return Err("TIM2 only supports software update events");
+                if value & !(1 | COMPARE_FLAGS) != 0 {
+                    return Err("TIM2 supports software update and compare events");
                 }
                 if value & 1 != 0 {
                     self.counter = 0;
@@ -69,6 +70,7 @@ impl Timer {
                     self.fraction = 0;
                     self.update(false);
                 }
+                self.regs[4] |= value & COMPARE_FLAGS;
             }
             0x24 => self.counter = value,
             0x28 => self.regs[10] = value & 0xffff,
@@ -104,6 +106,21 @@ impl Timer {
         }) + 1
             - u64::from(self.counter)
     }
+    fn latch_compares(&mut self, start: u32, steps: u32, wraps: bool) {
+        if (steps == 0 && !wraps) || self.regs[4] & COMPARE_FLAGS == COMPARE_FLAGS {
+            return;
+        }
+        let end = start.saturating_add(steps).min(self.arr);
+        let mut matched = 0;
+        for (channel, &compare) in self.regs[13..17].iter().enumerate() {
+            if (compare > start && compare <= end)
+                || (wraps && (compare == 0 || compare > self.arr))
+            {
+                matched |= 1 << (channel + 1);
+            }
+        }
+        self.regs[4] |= matched;
+    }
     fn fraction_at(&self, denominator: u64) -> u128 {
         if denominator == self.frequency_denominator {
             return self.fraction;
@@ -132,10 +149,12 @@ impl Timer {
         let steps = ticks / divider;
         let distance = u128::from(self.until_overflow());
         if steps < distance {
+            self.latch_compares(self.counter, steps as u32, false);
             self.ticks = (ticks % divider) as u32;
             self.counter = self.counter.wrapping_add(steps as u32);
             return;
         }
+        self.latch_compares(self.counter, (distance - 1) as u32, true);
         ticks -= distance * divider;
         self.counter = 0;
         self.update(true);
@@ -147,19 +166,33 @@ impl Timer {
         // After the first boundary, PSC/ARR are stable until the next MMIO
         // write. Batch further wraps without iterating over every clock edge.
         let divider = u128::from(self.psc) + 1;
+        let steps = ticks / divider;
+        let period = u128::from(self.arr) + 1;
+        self.latch_compares(0, steps.min(period - 1) as u32, steps >= period);
         self.ticks = (ticks % divider) as u32;
-        self.counter = ((ticks / divider) % (u128::from(self.arr) + 1)) as u32;
+        self.counter = (steps % period) as u32;
     }
     pub fn irq(&self) -> bool {
-        self.regs[4] & self.regs[3] & 1 != 0
+        self.regs[4] & self.regs[3] & (1 | COMPARE_FLAGS) != 0
     }
     pub fn next_ns(&self, rate: Option<Rate>) -> Option<u64> {
         let rate = rate.filter(|r| r.numerator != 0)?;
         if self.regs[0] & 1 == 0 || self.arr == 0 {
             return None;
         }
-        let ticks =
-            u128::from(self.until_overflow()) * (u128::from(self.psc) + 1) - u128::from(self.ticks);
+        let mut steps = self.until_overflow();
+        let enabled = self.regs[3] & !self.regs[4] & COMPARE_FLAGS;
+        if enabled != 0 {
+            for (channel, &compare) in self.regs[13..17].iter().enumerate() {
+                if enabled & (1 << (channel + 1)) != 0
+                    && compare > self.counter
+                    && compare <= self.arr
+                {
+                    steps = steps.min(u64::from(compare - self.counter));
+                }
+            }
+        }
+        let ticks = u128::from(steps) * (u128::from(self.psc) + 1) - u128::from(self.ticks);
         let scale = u128::from(rate.denominator) * NS_PER_SECOND;
         let remaining = ticks
             .checked_mul(scale)?
@@ -195,10 +228,10 @@ mod tests {
         assert_eq!(t.read(0x24).unwrap(), 5);
         t.write(0x14, 1).unwrap();
         assert_eq!(t.read(0x24).unwrap(), 0);
-        assert_eq!(t.read(0x10).unwrap(), 0, "UDIS suppresses software UIF");
+        assert_eq!(t.read(0x10).unwrap() & 1, 0, "UDIS suppresses software UIF");
         t.advance(15_000, MHZ);
         assert_eq!(t.read(0x24).unwrap(), 5, "UDIS retains old PSC/ARR");
-        assert_eq!(t.read(0x10).unwrap(), 0);
+        assert_eq!(t.read(0x10).unwrap() & 1, 0);
     }
     #[test]
     fn overflow_loads_new_prescaler_and_reload_at_the_boundary() {
@@ -217,7 +250,7 @@ mod tests {
         t.advance(35_000, MHZ);
         assert_eq!(t.read(0x24).unwrap(), 0);
         assert_eq!(t.read(0).unwrap() & 1, 0);
-        assert_eq!(t.read(0x10).unwrap(), 1);
+        assert_eq!(t.read(0x10).unwrap() & 1, 1);
     }
     #[test]
     fn disabled_updates_do_not_stop_one_pulse() {
@@ -232,13 +265,13 @@ mod tests {
         t.write(0x28, 1).unwrap();
         t.write(0x2c, 19).unwrap();
         t.write(0x14, 1).unwrap();
-        assert_eq!(t.read(0x10).unwrap(), 0);
+        assert_eq!(t.read(0x10).unwrap() & 1, 0);
         t.write(0, 1 | 4 | 128).unwrap();
         t.advance(39_000, MHZ);
         assert_eq!(t.read(0x24).unwrap(), 19);
-        assert_eq!(t.read(0x10).unwrap(), 0);
+        assert_eq!(t.read(0x10).unwrap() & 1, 0);
         t.advance(1000, MHZ);
-        assert_eq!(t.read(0x10).unwrap(), 1);
+        assert_eq!(t.read(0x10).unwrap() & 1, 1);
     }
     #[test]
     fn null_reload_blocks_counting_and_uif_remap_copies_the_flag() {
@@ -265,6 +298,36 @@ mod tests {
         }
         assert_eq!(whole.read(0x24).unwrap(), split.read(0x24).unwrap());
         assert_eq!(whole.next_ns(MHZ), split.next_ns(MHZ));
+    }
+
+    #[test]
+    fn compares_latch_at_the_match_and_wrap_and_allow_independent_acknowledgment() {
+        let mut t = configured(1);
+        t.write(0x34, 3).unwrap(); // Match before overflow.
+        t.write(0x38, 20).unwrap(); // CCR above ARR matches at overflow.
+        t.write(0x3c, 0).unwrap(); // Counter reaches zero at overflow.
+        t.write(0x40, 9).unwrap(); // Match on the last count before overflow.
+        t.write(0xc, 2 | 4).unwrap();
+        assert_eq!(t.next_ns(MHZ), Some(3000));
+        t.advance(2999, MHZ);
+        assert!(!t.irq());
+        assert_eq!(t.next_ns(MHZ), Some(1));
+        t.advance(1, MHZ);
+        assert!(t.irq());
+        assert_eq!(t.read(0x10).unwrap(), 2);
+        t.write(0x10, !2).unwrap();
+        assert!(!t.irq());
+        assert_eq!(t.next_ns(MHZ), Some(7000));
+        t.advance(6000, MHZ);
+        assert_eq!(t.read(0x10).unwrap(), 16); // Flag asserts with its IRQ masked.
+        t.advance(1000, MHZ);
+        assert!(t.irq());
+        assert_eq!(t.read(0x10).unwrap(), 1 | 4 | 8 | 16);
+        t.write(0x10, !4).unwrap();
+        assert!(!t.irq());
+        t.write(0x14, 2).unwrap(); // Software compare trigger.
+        assert!(t.irq());
+        assert_eq!(t.read(0x10).unwrap(), 1 | 2 | 8 | 16);
     }
 
     #[test]

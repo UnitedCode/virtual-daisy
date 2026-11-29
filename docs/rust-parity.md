@@ -500,7 +500,7 @@ this run at 200,000,003 ns, three ns beyond the requested boundary.
 | SysTick silicon scope | Selectable core and core/8 clocks, matching revision V. Earlier revision-Y behavior without the /8 divider is not a selectable silicon profile; see [ES0392](https://www.st.com/resource/en/errata_sheet/es0392-stm32h747xibixg-device-errata-stmicroelectronics.pdf), SysTick external-clock erratum. Board codec revisions do not identify the die revision. |
 | Audio | Stereo serial PCM, codec routing/power/mute and validated clocks. Exact rational rate is recorded. Converter analog noise, clipping curves and complete filter coefficients/rounding are not modeled. |
 | Memory | Populated H750 memories, shared cache/fabric, FMC SDRAM, internal flash and external IS25LP064A controller/chip models. Retention, electrical signal integrity and physical contention timing are unverified. |
-| General peripherals | GPIO A–K with EXTI lines 0–15; DMA1 word transfers for SAI/explicit requests; USART1 eight data bits with selectable baud settings and stop bits; TIM2 internal up-counter/update; blocking seven-bit I²C1/2 master reads and writes; finite software ADC1/2 regular sequences. Other modes/peripherals require models. |
+| General peripherals | GPIO A–K with EXTI lines 0–15; DMA1 word transfers for SAI/explicit requests; USART1 eight data bits with selectable baud settings and stop bits; TIM2 internal up-counter with update and match IRQs; blocking seven-bit I²C1/2 master reads and writes; finite software ADC1/2 regular sequences. Other modes/peripherals require models. |
 | Reset | Keyed SYSRESETREQ and modeled RCC controller resets. Reset transient timing, brownout and the boot ROM are not modeled. |
 | Carrier hardware | Supplied by each project through `Carrier`; no implicit screen, keypad, pots, USB or Bluetooth device. |
 | Physical acceptance | No independent real-board trace/audio captures have been compared. Reports retain `hardware_equivalence=UNVERIFIED`. |
@@ -1207,3 +1207,13 @@ SMPR duration on the final channel. The scan uses the regular data register.
 Continuous conversion, discontinuous scans, DMA and external triggers remain
 outside the scan model.
 [RM0433, ADC regular sequence and result management](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)
+
+### TIM2 output-compare interrupts (v0.2.64)
+
+TIM2 latches CC1–CC4 flags on count matches and supports their separate
+interrupt enables and software compare triggers. Values above ARR set their
+flag at overflow. A frozen-output compare wakes an ARM guest from WFI at the
+10 µs match, ahead of its first 100 µs update. GPIO waveform generation,
+capture inputs, compare preloading and other counter modes remain outside
+this timer model.
+[RM0433, TIM2 status and event generation](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)
