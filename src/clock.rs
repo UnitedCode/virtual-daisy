@@ -230,14 +230,17 @@ impl ClockTree {
             u64::from(m) * 8192 * u64::from(divisor),
         )))
     }
-    pub fn core_rate(&self) -> Result<Option<Rate>, &'static str> {
-        let rate = match self.read(0x10) & 7 {
+    fn system_rate(&self) -> Result<Option<Rate>, &'static str> {
+        Ok(match self.read(0x10) & 7 {
             0 => Some(Rate::new(self.hsi(), 1)),
             1 => Some(Rate::new(4_000_000, 1)),
             2 => Some(Rate::new(16_000_000, 1)),
             3 => self.pll(0, 0)?,
             _ => return Err("reserved SYSCLK source"),
-        };
+        })
+    }
+    pub fn core_rate(&self) -> Result<Option<Rate>, &'static str> {
+        let rate = self.system_rate()?;
         let divisor = [1, 1, 1, 1, 1, 1, 1, 1, 2, 4, 8, 16, 64, 128, 256, 512]
             [((self.read(0x18) >> 8) & 15) as usize];
         Ok(rate.map(|r| r.divided(divisor)))
@@ -270,6 +273,28 @@ impl ClockTree {
             (apb / 2).max(1)
         };
         Ok(hclk.map(|rate| rate.divided(divisor)))
+    }
+    #[cfg(feature = "rust-host")]
+    pub(crate) fn adc_rate(&self, common_control: u32) -> Result<Option<Rate>, &'static str> {
+        let mode = (common_control >> 16) & 3;
+        let (clock, divider) = if mode == 0 {
+            let clock = match (self.read(0x58) >> 16) & 3 {
+                0 => self.pll(1, 0)?,
+                1 => self.pll(2, 2)?,
+                2 => self.ckper_rate()?,
+                _ => return Err("reserved ADC kernel clock selector"),
+            };
+            let prescaler = [1, 2, 4, 6, 8, 10, 12, 16, 32, 64, 128, 256]
+                .get(((common_control >> 18) & 15) as usize)
+                .ok_or("reserved ADC asynchronous prescaler")?;
+            (clock, *prescaler)
+        } else {
+            // RM0433 Figure 58 defines adc_sclk from SYSCLK and HPRE on rev V.
+            let source_divider = if self.read(0x18) & 15 == 0 { 1 } else { 2 };
+            (self.system_rate()?, source_divider << (mode - 1))
+        };
+        // An additional /2 applies to the analog ADC clock in silicon rev V.
+        Ok(clock.map(|rate| rate.divided(divider * 2)))
     }
     pub fn sample_rate(&self, cr1: u32, frcr: u32) -> Result<Rate, &'static str> {
         let kernel = match self.read(0x50) & 7 {
