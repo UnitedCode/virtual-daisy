@@ -1335,3 +1335,24 @@ Renode scenario. In the Rev5 note replay, it brings the first nonzero sample
 from 46 frames late to two frames early. Across the 120 ms capture, unshifted
 RMS error falls from 0.132133 to 0.008877. Wire timing remains the default
 for checking baud rate, FIFO occupancy and overrun.
+
+### Synthphone settings across a virtual restart (v0.2.81)
+
+The [shared settings scenario](../tests/fixtures/synthphone-settings.csv)
+saved MIDI volume on both hosts. The three-second Rev5 runs produced zero
+FIFO errors and silence after Note Off. RMS while the note was held measured
+0.079495 in Rust and 0.079599 in Renode.
+
+A second Rust run loaded the saved QSPI image and replayed the same short
+note as a clean boot. Its held-note RMS was 0.096481 with the snapshot and
+0.176882 with blank flash. The saved volume survived a new virtual boot.
+
+### Production DSP mask timing
+
+In the 80 ms Rev5 waveform comparison, the FFT handler starts 11.5 µs later
+in Rust. The mask write inside that handler starts 16.0 µs later, shifting
+the start of the protected window by another 4.5 µs relative to handler entry.
+The TX DMA IRQ arrives about 3.9 µs before the Rust mask and about 1.0 µs after
+the Renode mask. That difference changes whether the audio handler reads
+one RX ring word before or after DMA writes it. The separate masked loopback
+guest matches both runtimes when the mask and input are held constant.
