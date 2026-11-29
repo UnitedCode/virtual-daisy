@@ -19,6 +19,11 @@ pub trait Carrier {
     fn pins(&mut self, _outputs: &[u16; 11], _now: u64) -> [(u16, u16); 11] {
         [(0, 0); 11]
     }
+    /// Acknowledge a seven-bit address on START or repeated START.
+    /// Existing carriers accept the address and handle it in their data callbacks.
+    fn i2c_ack(&mut self, _bus: u8, _address: u8, _read: bool) -> bool {
+        true
+    }
     /// Complete an I²C write to an external device. Buses are numbered 1 and 2.
     fn i2c_write(&mut self, _bus: u8, _address: u8, _bytes: &[u8]) -> Result<(), Error> {
         Err(Error::new("no I2C device attached at this address"))
@@ -486,6 +491,8 @@ impl Seed {
             (92, self.peripherals[&0x52005000].1.qspi_interrupt()),
             (37, self.serial.irq(self.now)),
             (28, self.timer.irq()),
+            (31, self.i2c[0].event_irq() && self.active(0x40005400)),
+            (33, self.i2c[1].event_irq() && self.active(0x40005800)),
             (
                 18,
                 self.active(0x40022000)
@@ -800,9 +807,16 @@ impl Seed {
             }
             0x40005400..=0x40005bff => {
                 let bus = ((a - 0x40005400) / 0x400) as usize;
-                if let Some((address, transfer)) =
-                    self.i2c[bus].write((a - 0x40005400) % 0x400, v)?
-                {
+                let carrier = &mut self.carrier;
+                let profile = self.profile;
+                let address_ack = |address, read| {
+                    (bus == 1 && address == 0x1a && profile == Board::Rev5)
+                        || carrier
+                            .as_mut()
+                            .is_some_and(|c| c.i2c_ack(bus as u8 + 1, address, read))
+                };
+                let offset = (a - 0x40005400) % 0x400;
+                if let Some((address, transfer)) = self.i2c[bus].write(offset, v, address_ack)? {
                     self.i2c_transfer(bus, address, transfer)?;
                 }
             }

@@ -1178,3 +1178,12 @@ a carrier contact scheduled at 1 µs. This models digital GPIO events during
 normal execution and core sleep. Non-GPIO EXTI lines and low-power domain
 wakeup are outside this implementation.
 [RM0433, SYSCFG and EXTI](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)
+
+### I²C address acknowledgment and event interrupts (v0.2.61)
+
+A carrier can accept or reject each seven-bit address and direction. An absent
+device produces NACKF and STOPF, including after a repeated START. The host
+models the I²C1 and I²C2 event IRQs for TXIS, RXNE, NACKF, STOPF, TC and TCR.
+The fixture checks rejected reads, a zero-byte probe, and independent interrupt
+acknowledgment on both buses. Transfers remain instantaneous at the bus level.
+[RM0433, I²C master transfers and event interrupts](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)

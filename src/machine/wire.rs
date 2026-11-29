@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 const TXE: u32 = 1;
 const TXIS: u32 = 1 << 1;
 const RXNE: u32 = 1 << 2;
+const NACKF: u32 = 1 << 4;
 const STOPF: u32 = 1 << 5;
 const TC: u32 = 1 << 6;
 const TCR: u32 = 1 << 7;
@@ -42,6 +43,14 @@ impl Default for I2c {
     }
 }
 impl I2c {
+    pub fn event_irq(&self) -> bool {
+        let control = self.regs[0];
+        let status = self.regs[6];
+        control & 1 != 0
+            && (control & status & (TXIS | RXNE | NACKF | STOPF) != 0
+                || control & TC != 0 && status & (TC | TCR) != 0)
+    }
+
     fn register_index(o: u32) -> Result<usize, &'static str> {
         if o > 0x28 || !o.is_multiple_of(4) {
             return Err("unsupported I2C register");
@@ -56,7 +65,12 @@ impl I2c {
         }
         Ok(value)
     }
-    pub fn write(&mut self, o: u32, v: u32) -> Result<Option<(u8, Transfer)>, &'static str> {
+    pub fn write(
+        &mut self,
+        o: u32,
+        v: u32,
+        address_ack: impl FnOnce(u8, bool) -> bool,
+    ) -> Result<Option<(u8, Transfer)>, &'static str> {
         let register = Self::register_index(o)?;
         match o {
             0 => {
@@ -83,6 +97,12 @@ impl I2c {
                     self.address = ((v >> 1) & 127) as u8;
                     self.reading = v & READ != 0;
                     self.regs[1] = v & !(START | STOP);
+                    if !address_ack(self.address, self.reading) {
+                        self.tx_remaining = 0;
+                        self.receive.clear();
+                        self.set_transfer_flags(NACKF | STOPF);
+                        return Ok(None);
+                    }
                     return Ok(self.start_segment((v >> 16) & 255));
                 } else if v & STOP != 0 && self.regs[6] & BUSY != 0 {
                     self.regs[1] = v & !STOP;
