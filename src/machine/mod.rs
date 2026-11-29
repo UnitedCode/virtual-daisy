@@ -2,6 +2,7 @@
 //!
 //! The machine owns the CPU and physical board. Carrier hardware (keypads,
 //! displays and controls) belongs to the caller and attaches through `Carrier`.
+mod exti;
 mod image;
 mod input;
 mod seed;
@@ -221,6 +222,9 @@ impl Machine {
                 "{message}; PC=0x{:08x}",
                 self.cpu.get_pc()
             )));
+        }
+        if seed.take_exti_event() {
+            self.cpu.signal_event();
         }
         for (n, asserted) in seed.interrupts() {
             let bank = &mut self.irq_levels[n / 32];

@@ -500,7 +500,7 @@ this run at 200,000,003 ns, three ns beyond the requested boundary.
 | SysTick silicon scope | Selectable core and core/8 clocks, matching revision V. Earlier revision-Y behavior without the /8 divider is not a selectable silicon profile; see [ES0392](https://www.st.com/resource/en/errata_sheet/es0392-stm32h747xibixg-device-errata-stmicroelectronics.pdf), SysTick external-clock erratum. Board codec revisions do not identify the die revision. |
 | Audio | Stereo serial PCM, codec routing/power/mute and validated clocks. Exact rational rate is recorded. Converter analog noise, clipping curves and complete filter coefficients/rounding are not modeled. |
 | Memory | Populated H750 memories, shared cache/fabric, FMC SDRAM, internal flash and external IS25LP064A controller/chip models. Retention, electrical signal integrity and physical contention timing are unverified. |
-| General peripherals | GPIO A–K; DMA1 word transfers for SAI/explicit requests; USART1 8N1/oversampling16/prescaler1; TIM2 internal up-counter/update; blocking seven-bit I²C1/2 master reads and writes; single-channel software ADC1/2 conversions. Other modes/peripherals require models. |
+| General peripherals | GPIO A–K with EXTI lines 0–15; DMA1 word transfers for SAI/explicit requests; USART1 8N1/oversampling16/prescaler1; TIM2 internal up-counter/update; blocking seven-bit I²C1/2 master reads and writes; single-channel software ADC1/2 conversions. Other modes/peripherals require models. |
 | Reset | Keyed SYSRESETREQ and modeled RCC controller resets. Reset transient timing, brownout and the boot ROM are not modeled. |
 | Carrier hardware | Supplied by each project through `Carrier`; no implicit screen, keypad, pots, USB or Bluetooth device. |
 | Physical acceptance | No independent real-board trace/audio captures have been compared. Reports retain `hardware_equivalence=UNVERIFIED`. |
@@ -1167,3 +1167,14 @@ receive frames at BRR=2048. Selecting PCLK2 gives 640,000 ns with the same
 divisor. PLL2Q and PLL3Q keep their rational frequency through the frame
 scheduler. External LSE clocking remains unmodeled.
 [RM0433, USART16SEL and Figure 53](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32-bit-mcus-stmicroelectronics.pdf)
+
+### GPIO edge interrupts and events (v0.2.60)
+
+SYSCFG routes digital pins to EXTI lines 0–15. Selected edges and software
+triggers can pend an IRQ, including the shared IRQs for lines 5–9 and 10–15.
+Each line has its own pending bit and acknowledgment. The event mask can wake
+firmware from WFE without pending an IRQ. A real ARM WFE instruction wakes on
+a carrier contact scheduled at 1 µs. This models digital GPIO events during
+normal execution and core sleep. Non-GPIO EXTI lines and low-power domain
+wakeup are outside this implementation.
+[RM0433, SYSCFG and EXTI](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)
