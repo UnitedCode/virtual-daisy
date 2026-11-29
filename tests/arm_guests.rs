@@ -1,7 +1,10 @@
 #![cfg(feature = "rust-host")]
 //! The same unmodified ARM guests run by the Renode reference harness.
 use std::{fs, path::PathBuf, process::Command};
-use virtual_daisy::{board::Board, machine::Machine};
+use virtual_daisy::{
+    board::Board,
+    machine::{InstructionPacing, Machine},
+};
 #[path = "../cpu/fixtures/divide_probe_cases.rs"]
 mod divide_cases;
 #[path = "../src/events_probe.rs"]
@@ -318,6 +321,10 @@ fn systick_guest_checks_both_sources_against_the_independent_dwt_clock() {
 }
 
 fn guest(name: &str) -> (PathBuf, Vec<u8>) {
+    guest_with_flags(name, &[])
+}
+
+fn guest_with_flags(name: &str, flags: &[&str]) -> (PathBuf, Vec<u8>) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let directory = std::env::temp_dir().join(format!("daisy-{name}-guest-{}", std::process::id()));
     fs::create_dir_all(&directory).unwrap();
@@ -365,7 +372,7 @@ fn guest(name: &str) -> (PathBuf, Vec<u8>) {
     )
     .unwrap();
     let elf = directory.join(format!("{name}.elf"));
-    let linker = if name == "audio_dma" {
+    let linker = if matches!(name, "audio_dma" | "audio_dma_tx_irq") {
         fs::copy(
             root.join("guests/audio_dma_board.rs"),
             directory.join("audio_dma_board.rs"),
@@ -391,6 +398,7 @@ fn guest(name: &str) -> (PathBuf, Vec<u8>) {
         .arg(format!("link-arg=-T{}", root.join(linker).display()))
         .arg("--crate-name")
         .arg(format!("daisy_{name}_probe"))
+        .args(flags)
         .arg(source)
         .arg("-o")
         .arg(&elf)
@@ -421,6 +429,45 @@ fn full_duplex_dma_preserves_stereo_frame_order() {
     assert_eq!(machine.read32(0xe000ed28).unwrap(), 0);
     assert_eq!(machine.read32(0xe000ed2c).unwrap(), 0);
     fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+#[ignore = "requires rustup target add thumbv7em-none-eabihf"]
+fn masked_tx_irq_delays_the_first_loopback_samples_then_recovers() {
+    let input: Vec<_> = (0..2000)
+        .map(|i| {
+            [
+                0.2 * (i as f32 * 0.081).sin() + 0.05,
+                0.1 * (i as f32 * 0.193).cos() - 0.02,
+            ]
+        })
+        .collect();
+    let [unmasked, masked] = [&[][..], &["--cfg", "mask_tx"]].map(|flags| {
+        let (directory, image) = guest_with_flags("audio_dma_tx_irq", flags);
+        let mut machine = Machine::from_elf(Board::Rev5, &image).unwrap();
+        machine
+            .set_instruction_pacing(InstructionPacing::OneCycle)
+            .unwrap();
+        machine.input_at_rate(&input, 48_014).unwrap();
+        machine.run_until(20_000_000, 3_000_000).unwrap();
+        let stats = machine.audio_capture_stats();
+        assert_eq!((stats.underruns, stats.overruns), (0, 0));
+        assert_eq!(stats.first_rate.unwrap().hz(), 62_500.);
+        assert_eq!(machine.read32(0xe000_ed28).unwrap(), 0);
+        fs::remove_dir_all(directory).unwrap();
+        machine.take_audio()
+    });
+    assert!(masked.len() > 1200);
+    let first_signal =
+        |frames: &[[f32; 2]]| frames.iter().position(|&pair| pair != [0.; 2]).unwrap();
+    let first_masked = first_signal(&masked);
+    assert!(first_masked > first_signal(&unmasked));
+    // The first four stereo frames can still read words from the previous ring.
+    let recovered = first_masked + 4;
+    assert!(
+        masked[recovered..] == unmasked[recovered..],
+        "loopback did not recover after one transmit ring"
+    );
 }
 fn compare(machine: &mut Machine, address: u32, count: u32, filename: &str) {
     let words: Vec<_> = (0..count)
