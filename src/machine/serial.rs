@@ -149,6 +149,14 @@ impl Serial {
         }
         Ok(())
     }
+    pub fn receive_immediate(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        if self.regs[0] & 5 != 5 {
+            return Err("USART1 receiver is not enabled");
+        }
+        // The Renode host queues supplied bytes directly in its receive buffer.
+        self.rx.extend(bytes.iter().copied());
+        Ok(())
+    }
     pub fn read(&mut self, o: u32, now: u64) -> Result<u32, &'static str> {
         self.advance(now);
         if o > 0x2c || !o.is_multiple_of(4) {
@@ -281,6 +289,24 @@ impl Serial {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn immediate_dispatch_queues_the_whole_burst_with_rxne_and_no_wire_deadline() {
+        let mut serial = Serial::default();
+        assert!(serial.receive_immediate(&[0x91]).is_err());
+        serial.write(0, 5 | (1 << 5), 0, None).unwrap();
+        serial.receive_immediate(&[0x91, 57, 127]).unwrap();
+        assert_eq!(serial.next(), None);
+        assert_eq!(
+            serial.read(0x1c, 0).unwrap() & ((1 << 5) | (1 << 3)),
+            1 << 5
+        );
+        for expected in [0x91, 57, 127] {
+            assert!(serial.irq(0));
+            assert_eq!(serial.read(0x24, 0).unwrap(), expected);
+        }
+        assert!(!serial.irq(0));
+    }
 
     #[test]
     fn idle_irq_waits_one_frame_and_rearms_on_new_reception() {

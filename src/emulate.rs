@@ -13,7 +13,7 @@ use virtual_daisy::{
 };
 
 fn help() -> &'static str {
-    "Usage: virtual-daisy demo --board rev5 --out results/demo\n       virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n         [--duration-ms 1000] [--max-steps 50000000] [--input audio.wav] [--resample-input] [--qspi flash.vdnor]\n         [--instruction-pacing modeled|one-cycle] [--i2c-sink 1:0x3c] [--rtt] [--serial-in actions.csv]\n\nRust only. No Renode or .NET installation is needed. Captures get a new subdirectory; earlier runs are preserved."
+    "Usage: virtual-daisy demo --board rev5 --out results/demo\n       virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n         [--duration-ms 1000] [--max-steps 50000000] [--input audio.wav] [--resample-input] [--qspi flash.vdnor]\n         [--instruction-pacing modeled|one-cycle] [--i2c-sink 1:0x3c] [--rtt] [--serial-in actions.csv] [--serial-in-timing wire|immediate]\n\nRust only. No Renode or .NET installation is needed. Captures get a new subdirectory; earlier runs are preserved."
 }
 pub(super) fn parse_pacing(value: &OsStr) -> Result<InstructionPacing> {
     match value.to_str() {
@@ -51,6 +51,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut resample_input = false;
     let mut qspi = None;
     let mut serial_input = None;
+    let mut serial_immediate = false;
     let mut recorder = None;
     let mut capture_rtt = false;
     let mut pacing = InstructionPacing::default();
@@ -84,6 +85,13 @@ pub fn run(args: &[OsString]) -> Result<()> {
             "--input" => input = Some(PathBuf::from(value)),
             "--qspi" => qspi = Some(PathBuf::from(value)),
             "--serial-in" => serial_input = Some(PathBuf::from(value)),
+            "--serial-in-timing" => {
+                serial_immediate = match value.to_str() {
+                    Some("wire") => false,
+                    Some("immediate") => true,
+                    _ => return Err("Serial input timing must be wire or immediate".into()),
+                };
+            }
             "--i2c-sink" => {
                 if recorder.is_some() {
                     return Err("Specify one --i2c-sink endpoint".into());
@@ -129,6 +137,9 @@ pub fn run(args: &[OsString]) -> Result<()> {
     }
     if demo && serial_input.is_some() {
         return Err("Use emulate to replay USART1 input".into());
+    }
+    if serial_immediate && serial_input.is_none() {
+        return Err("--serial-in-timing immediate requires --serial-in actions.csv".into());
     }
     if resample_input && input.is_none() {
         return Err("--resample-input requires --input audio.wav".into());
@@ -186,7 +197,12 @@ pub fn run(args: &[OsString]) -> Result<()> {
     // Drain output throughout the run so long captures do not retain board FIFOs.
     'capture: for ms in 0..duration {
         while let Some(&(time, byte)) = incoming.front().filter(|&&(time, _)| time == ms) {
-            if let Err(error) = machine.receive_serial(&[byte]) {
+            let queued = if serial_immediate {
+                machine.receive_serial_immediate(&[byte])
+            } else {
+                machine.receive_serial(&[byte])
+            };
+            if let Err(error) = queued {
                 failure = Some(format!("USART1 input at {time} ms failed. {error}"));
                 break 'capture;
             }
@@ -253,8 +269,13 @@ pub fn run(args: &[OsString]) -> Result<()> {
         trace.flush()?;
     }
     let report=format!("backend=rust\nboard={}\ncodec={}\nfirmware_sha256={hash}\nelapsed_ns={}\nscheduler_steps={}\nfinal_pc=0x{:08x}\ncfsr=0x{:08x}\nhfsr=0x{:08x}\naudio_frames={}\nsample_rate={rate_text}\nserial_bytes={}\nhardware_equivalence=UNVERIFIED\n",board.id(),board.codec(),machine.time_ns(),machine.steps(),machine.registers()[15],machine.read32(0xe000ed28)?,machine.read32(0xe000ed2c)?,audio.len(),serial.len());
+    let serial_timing = if serial_immediate {
+        "immediate"
+    } else {
+        "wire"
+    };
     let report = format!(
-        "sdk_version={}\nstatus={}\naudio_boundary=serial\ninstruction_pacing={pacing}\nrtt_capture={capture_rtt}\ni2c_writes={writes}\nserial_in_bytes={sent}\ninput_mode={}\ninput_source_hz={}\nsystem_resets={}\nqueued_input_frames={}\naudio_frames_generated={}\nsai_underruns={}\nsai_overruns={}\nmixed_sample_rates={}\n{report}error={}\n",
+        "sdk_version={}\nstatus={}\naudio_boundary=serial\ninstruction_pacing={pacing}\nrtt_capture={capture_rtt}\ni2c_writes={writes}\nserial_in_bytes={sent}\nserial_in_timing={serial_timing}\ninput_mode={}\ninput_source_hz={}\nsystem_resets={}\nqueued_input_frames={}\naudio_frames_generated={}\nsai_underruns={}\nsai_overruns={}\nmixed_sample_rates={}\n{report}error={}\n",
         env!("CARGO_PKG_VERSION"),
         if failure.is_none() {
             "completed"

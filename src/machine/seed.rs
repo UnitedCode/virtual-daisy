@@ -598,6 +598,9 @@ impl Seed {
             .ok_or("USART1 kernel clock is stopped")?;
         self.serial.receive(bytes, self.now, rate)
     }
+    pub(super) fn receive_serial_immediate(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        self.serial.receive_immediate(bytes)
+    }
     fn write_serial(&mut self, offset: u32, value: u32) -> Result<(), &'static str> {
         let rate = if offset == 0x28 {
             self.clock.clocks().usart1_rate()?

@@ -551,6 +551,14 @@ impl Machine {
             .receive_serial(bytes)
             .map_err(Error::from)
     }
+    /// Queue received bytes at the current time for Renode comparisons.
+    /// This matches the reference host's dispatch without wire time or overrun.
+    pub fn receive_serial_immediate(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.seed
+            .borrow_mut()
+            .receive_serial_immediate(bytes)
+            .map_err(Error::from)
+    }
     /// Drain transmitted bytes with their completed-frame timestamps.
     pub fn take_serial(&mut self) -> Vec<(u64, u8)> {
         self.seed.borrow_mut().take_serial()
