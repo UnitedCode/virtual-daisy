@@ -1098,3 +1098,10 @@ the alias and checks the live clock gate through the primary address.
 The Renode adapter also forwards each alias to the same gate callback
 as its primary address.
 See [ST RM0433, tables 66–74](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf).
+
+### I²C master transmit reload (v0.2.52)
+
+A 300-byte I²C1 write reaches the carrier at the original seven-bit address
+with all 300 bytes in order. `TCR` holds the transaction open across reloads.
+`TC` holds the bus busy in software-end mode and STOP releases it. See
+[RM0433, master transmitter and I2C_ISR](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf).

@@ -25,7 +25,7 @@ development. Pin the Git revision or a release tag in shared projects:
 
 ```toml
 [dependencies]
-virtual-daisy = { git = "https://github.com/UnitedCode/virtual-daisy", tag = "v0.2.51" }
+virtual-daisy = { git = "https://github.com/UnitedCode/virtual-daisy", tag = "v0.2.52" }
 ```
 
 `rust-host` is enabled by default. Projects using only the peripheral models or
@@ -51,6 +51,9 @@ Only override the methods your carrier uses:
 
 Defaults leave GPIO disconnected, ADC at zero and I²C devices absent. Rev5's
 WM8731 on I²C2/address `0x1a` belongs to the Seed, not your carrier.
+
+A master write that uses I²C `RELOAD` reaches the carrier as one byte slice.
+The bus stays busy through `TCR` and through software-end `TC`, until STOP.
 
 The [recording example](../examples/record_i2c.rs) shows the attachment pattern:
 
