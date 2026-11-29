@@ -1,7 +1,39 @@
-# Synthphone regression fixtures
+# Synthphone E on Virtual Daisy
+
+Use the unchanged Synthphone ARM release ELF from its own checkout. The
+Rust runner executes firmware startup and captures audio, I²C writes, and RTT.
+
+## Run with the Rust host
+
+```sh
+cargo run --release --locked -- emulate \
+  --elf /path/to/app --board rev5 --duration-ms 80 --out results/synthphone \
+  --i2c-sink 1:0x3c --expect-rtt "Startup done"
+```
+
+Choose the board profile your firmware targets. The I²C sink acknowledges
+the carrier's OLED address and records its writes in `i2c.csv`. The startup
+check saves `firmware.rtt` and returns a failing exit status if the message
+is missing. Add `--input recording.wav --resample-input` for microphone replay.
+
+### Replay MIDI settings
+
+```sh
+cargo run --release --locked -- emulate \
+  --elf /path/to/app --board rev5 --duration-ms 3000 --out results/settings \
+  --instruction-pacing one-cycle --i2c-sink 1:0x3c \
+  --serial-in tests/fixtures/synthphone-settings.csv --serial-in-timing immediate \
+  --expect-rtt "settings saved"
+```
+
+The scenario changes volume with MIDI CC7, then sends a note and releases it.
+The run saves changed virtual flash as `qspi.vdnor`. Pass that file to the next
+run with `--qspi PATH` to load the saved state.
+
+## Renode regression fixtures
 
 These commands retain Synthphone-specific startup, controls and audio expectations.
-For other firmware, use `capture` as described in the [README](../README.md).
+For other firmware, start with the [standalone runner](../README.md).
 The validation notes below were recorded in the original Synthphone project.
 
 The virtual Daisy runs the **actual release `app` ELF**, including reset startup,
@@ -19,7 +51,7 @@ The [conformance ledger](conformance.md) records sources, corrected model
 defects and the evidence still required. Every run reports hardware equivalence
 as **UNVERIFIED**; a functional pass cannot certify it.
 
-## Run
+### Run
 
 Install Rust's `thumbv7em-none-eabihf` target, a .NET 8 SDK, and the official
 prebuilt Renode 1.17.0 release matching the host architecture. Windows x64,

@@ -9,11 +9,7 @@ pub fn run(host: &Host<'_>, silence: &Path) -> Result<()> {
     }
     fs::write(
         host.directory.join("settings.stimulus"),
-        concat!(
-            "5,uart,usart1,176\n6,uart,usart1,7\n7,uart,usart1,64\n",
-            "210,uart,usart1,145\n211,uart,usart1,57\n212,uart,usart1,127\n",
-            "225,uart,usart1,129\n226,uart,usart1,57\n227,uart,usart1,0\n"
-        ),
+        include_bytes!("../tests/fixtures/synthphone-settings.csv"),
     )?;
     let capture = host.boot("settings", silence, "settings")?;
     let rtt = fs::read_to_string(grade::artifact(&capture, ".rtt"))?;
