@@ -165,6 +165,12 @@ On the 80 ms Rev5 check, compare all 4,997 stereo frames at their original
 indices. This guest deliberately exposes which receive words are visible
 at the transmit interrupt.
 
+Add `--cfg mask_tx` when building that guest to hold the first transmit DMA
+interrupts behind BASEPRI. With nonzero stereo input, the 20 ms Rev5 capture
+matches all 1,247 frames across Rust and Renode. The first signal moves from
+frame 5 to frame 14 when the mask is enabled. Use `--instruction-pacing
+one-cycle` and `--resample-input` for this comparison.
+
 `cpu`, `storage`, `timing` and `probe` run standalone ARM conformance programs
 and their negative controls. They still take an ELF for artifact provenance, but
 do not test that application's audio. `run`, `startup`, `settings`, `levels` and

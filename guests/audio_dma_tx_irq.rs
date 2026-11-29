@@ -64,11 +64,25 @@ extern "C" fn Reset() -> ! {
         write(stream, circular_word_stream | direction);
     }
     write(0xe000_e100, 1 << 12);
+    if cfg!(mask_tx) {
+        write(0xe000_e40c, 0x80);
+        write(0xe000_edfc, 1 << 24);
+        write(0xe000_1fb0, 0xc5ac_ce55);
+        write(0xe000_1000, 1);
+        unsafe { asm!("msr BASEPRI, {}", in(reg) 0x80u32) };
+    }
     write(SAI + 0x24, MASTER | (1 << 10) | 2); // Synchronous B transmitter.
     while read(SAI + 0x38) & (7 << 16) == 0 {} // Match HAL's nonempty wait.
     write(SAI + 4, MASTER | 1); // A receiver provides the frame clock.
     write(SAI + 0x40, 0);
     write(SAI + 0x40, 0);
+    if cfg!(mask_tx) {
+        let start = read(0xe000_1004);
+        while read(0xe000_1004).wrapping_sub(start) < 64 * 216 {
+            core::hint::spin_loop();
+        }
+        unsafe { asm!("msr BASEPRI, {}", in(reg) 0u32) };
+    }
     stop()
 }
 
