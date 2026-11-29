@@ -56,6 +56,9 @@ I²C addresses return NACK. Rev5's WM8731 on I²C2/address `0x1a` belongs to the
 Seed. Existing carriers can leave `i2c_ack` at its default and handle accepted
 addresses in their read and write callbacks.
 
+ADC1 and ADC2 call `adc_input` at each sampling deadline. A software-triggered
+regular sequence can sample up to 16 ranks. Read each result through ADC_DR.
+
 Firmware can route digital GPIO inputs to EXTI lines 0–15 through SYSCFG.
 Rising and falling edges from `pins` or `Machine::drive_pin` can raise an IRQ
 or wake a core waiting with WFE. For a contact that changes while firmware
