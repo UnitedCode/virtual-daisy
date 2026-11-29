@@ -1,6 +1,6 @@
 [package]
 name = "virtual-daisy"
-version = "0.2.72"
+version = "0.2.73"
 edition = "2021"
 publish = false
 authors = ["Nathan Bradshaw", "Enoch Bradshaw"]
@@ -14,7 +14,7 @@ exclude = ["cpu"]
 
 [features]
 default = ["rust-host"]
-rust-host = ["dep:zmu_cortex_m"]
+rust-host = ["dep:object", "dep:zmu_cortex_m"]
 
 [lib]
 crate-type = ["rlib"]
@@ -25,5 +25,6 @@ required-features = ["rust-host"]
 
 [dependencies]
 hound = "3.5"
+object = { version = "0.39.1", optional = true, default-features = false, features = ["elf", "read_core", "std"] }
 sha2 = "0.10.9"
 zmu_cortex_m = { path = "cpu", optional = true, default-features = false, features = ["armv7em", "fpv5-d16"] }
