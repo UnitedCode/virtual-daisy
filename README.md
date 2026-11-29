@@ -19,6 +19,9 @@ cargo run --release --locked -- demo --board rev5 --out results/demo
 Expected: **`ARM memory check passed.`** This runs a small ARM program, writes a
 completion marker, and saves a report. It does not generate audio.
 
+To install the command from your checkout, run `cargo install --path . --locked`.
+Run `virtual-daisy profiles` to list the available boards.
+
 ## Run your firmware
 
 Build the firmware in its own project, then give Virtual Daisy its ELF:
@@ -51,7 +54,7 @@ Seed2 DFM and Seed3 are not supported.
 
 **Extra hardware needs a carrier.** A bare Seed has no screen, keypad or pots.
 Attach those devices through the Rust API; see [using the SDK](docs/rust-host.md).
-The CLI does not silently acknowledge missing I²C devices.
+Unpopulated I²C addresses return NACK.
 
 ## What is checked
 

@@ -25,7 +25,7 @@ development. Pin the Git revision or a release tag in shared projects:
 
 ```toml
 [dependencies]
-virtual-daisy = { git = "https://github.com/UnitedCode/virtual-daisy", tag = "v0.2.59" }
+virtual-daisy = { git = "https://github.com/UnitedCode/virtual-daisy", tag = "v0.2.65" }
 ```
 
 `rust-host` is enabled by default. Projects using only the peripheral models or
@@ -128,6 +128,10 @@ USART1 uses the selected RCC kernel clock for both transmit and receive.
 The Rust host supports PCLK2, PLL2Q, PLL3Q, HSI and CSI clock sources.
 The byte interface supports eight data bits without parity, oversampling by
 8 or 16, the USART prescaler, and all four stop-bit settings.
+FIFO mode supports threshold interrupts for received bytes and free TX slots.
+The active TX shifter sits outside the FIFO.
+After reception, an idle gap of one configured frame raises IDLE. Firmware
+can enable that interrupt with `CR1.IDLEIE` and clear it with `ICR.IDLECF`.
 
 Firmware can acknowledge the transmit-complete interrupt with `ICR.TCCF`.
 `RQR.RXFRQ` discards received bytes waiting in the FIFO. In FIFO mode,
