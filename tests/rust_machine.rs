@@ -305,6 +305,60 @@ fn adc_results_preserve_fifo_order_and_signal_overrun_on_the_shared_irq() {
 }
 
 #[test]
+fn serial_completion_acknowledges_irq_and_flushes_only_buffered_data() {
+    const BASE: u32 = 0x40011000;
+    const RQR: u32 = BASE + 0x18;
+    const ISR: u32 = BASE + 0x1c;
+    const ICR: u32 = BASE + 0x20;
+    const RDR: u32 = BASE + 0x24;
+    const TDR: u32 = BASE + 0x28;
+    const RXFNE: u32 = 1 << 5;
+    const TC: u32 = 1 << 6;
+    const TXFE: u32 = 1 << 23;
+    const IRQ: u32 = 1 << (37 - 32);
+
+    let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
+    m.write32(0x580244f0, 1 << 4).unwrap();
+    m.write32(BASE + 0xc, 2048).unwrap();
+    m.write32(BASE, (1 << 29) | TC | 13).unwrap();
+    m.step().unwrap();
+    assert_eq!(m.read32(ISR).unwrap() & (TC | TXFE), TC | TXFE);
+    assert_eq!(m.read32(0xe000e204).unwrap() & IRQ, IRQ);
+
+    m.write32(ICR, TC).unwrap();
+    m.step().unwrap();
+    m.write32(0xe000e284, IRQ).unwrap();
+    m.step().unwrap();
+    assert_eq!(m.read32(ISR).unwrap() & TC, 0);
+    assert_eq!(m.read32(0xe000e204).unwrap() & IRQ, 0);
+
+    let tx_start = m.time_ns();
+    for byte in [0x90, 0x45, 0x60] {
+        m.write32(TDR, byte).unwrap();
+    }
+    assert_eq!(m.read32(ISR).unwrap() & (TC | TXFE), 0);
+    m.write32(RQR, 1 << 4).unwrap();
+    assert_eq!(m.read32(RQR).unwrap(), 0);
+    assert_eq!(m.read32(ISR).unwrap() & (TC | TXFE), TXFE);
+    m.run_until(tx_start + 320_000, 500_000).unwrap();
+    m.step().unwrap();
+    assert_eq!(m.take_serial(), vec![(tx_start + 320_000, 0x90)]);
+    assert_eq!(m.read32(ISR).unwrap() & (TC | TXFE), TC | TXFE);
+    assert_eq!(m.read32(0xe000e204).unwrap() & IRQ, IRQ);
+
+    let rx_start = m.time_ns();
+    m.receive_serial(&[1, 2, 3]).unwrap();
+    m.run_until(rx_start + 640_000, 500_000).unwrap();
+    assert_eq!(m.read32(ISR).unwrap() & RXFNE, RXFNE);
+    m.write32(RQR, 1 << 3).unwrap();
+    assert_eq!(m.read32(ISR).unwrap() & RXFNE, 0);
+    m.run_until(rx_start + 960_000, 500_000).unwrap();
+    assert_eq!(m.read32(RDR).unwrap(), 3);
+    assert_eq!(m.read32(ISR).unwrap() & RXFNE, 0);
+    assert!(m.take_serial().is_empty());
+}
+
+#[test]
 fn serial_frames_are_baud_paced_and_rx_overrun_does_not_invent_bytes() {
     let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
     m.write32(0x580244f0, 1 << 4).unwrap();

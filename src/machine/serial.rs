@@ -1,5 +1,12 @@
 use crate::uart::Transmitter;
 use std::collections::VecDeque;
+
+const TC: u32 = 1 << 6;
+const TXFE: u32 = 1 << 23;
+const RXFF: u32 = 1 << 24;
+const FIFOEN: u32 = 1 << 29;
+const FIFO_CAPACITY: usize = 16;
+
 pub(super) struct Serial {
     regs: [u32; 12],
     tx: Transmitter,
@@ -10,8 +17,10 @@ pub(super) struct Serial {
 }
 impl Default for Serial {
     fn default() -> Self {
+        let mut regs = [0; 12];
+        regs[7] = TC;
         Self {
-            regs: [0; 12],
+            regs,
             tx: Transmitter::new(1),
             rx: VecDeque::new(),
             incoming: VecDeque::new(),
@@ -46,14 +55,21 @@ impl Serial {
             if self.regs[0] & 5 != 5 {
                 continue;
             }
-            let capacity = if self.regs[0] & (1 << 29) != 0 { 16 } else { 1 };
+            let capacity = if self.regs[0] & FIFOEN != 0 {
+                FIFO_CAPACITY
+            } else {
+                1
+            };
             if self.rx.len() >= capacity {
                 self.regs[7] |= 1 << 3;
             } else {
                 self.rx.push_back(byte);
             }
         }
-        self.tx.ready(now);
+        let transmitting = self.tx.next_completion().is_some();
+        if self.tx.complete(now) && transmitting {
+            self.regs[7] |= TC;
+        }
     }
     pub fn receive(&mut self, bytes: &[u8], now: u64, hz: u64) -> Result<(), &'static str> {
         self.configuration(hz)?;
@@ -81,7 +97,7 @@ impl Serial {
             0x1c => {
                 self.regs[7]
                     | (u32::from(self.tx.ready(now)) << 7)
-                    | (u32::from(self.tx.complete(now)) << 6)
+                    | self.fifo_flags()
                     | if self.regs[0] & 1 != 0 {
                         ((self.regs[0] >> 2) & 1) << 22 | ((self.regs[0] >> 3) & 1) << 21
                     } else {
@@ -89,7 +105,7 @@ impl Serial {
                     }
                     | if self.rx.is_empty() { 0 } else { 1 << 5 }
             }
-            0x20 => 0,
+            0x18 | 0x20 => 0,
             0x24 => {
                 if let Some(b) = self.rx.pop_front() {
                     self.last = b;
@@ -103,8 +119,17 @@ impl Serial {
         if o > 0x2c || !o.is_multiple_of(4) {
             return Err("unsupported USART1 register");
         }
+        self.advance(now);
         match o {
             0x1c | 0x24 => return Err("read-only USART1 register"),
+            0x18 => {
+                if v & (1 << 3) != 0 {
+                    self.rx.clear();
+                }
+                if v & (1 << 4) != 0 && self.regs[0] & FIFOEN != 0 {
+                    self.tx.flush_fifo();
+                }
+            }
             0x20 => self.regs[7] &= !v,
             0x28 => {
                 if self.regs[0] & 9 != 9 {
@@ -112,10 +137,16 @@ impl Serial {
                 }
                 self.configuration(hz)?;
                 self.tx.write(v as u8, now)?;
+                self.regs[7] &= !TC;
             }
             0 => {
-                if (self.regs[0] ^ v) & (1 << 29) != 0 {
-                    self.tx = Transmitter::new(if v & (1 << 29) != 0 { 16 } else { 1 });
+                if (self.regs[0] ^ v) & FIFOEN != 0 {
+                    self.tx
+                        .set_capacity(if v & FIFOEN != 0 { FIFO_CAPACITY } else { 1 });
+                    self.regs[7] |= TC;
+                }
+                if self.regs[0] & 8 != 0 && v & 8 == 0 && self.tx.next_completion().is_none() {
+                    self.regs[7] |= TC;
                 }
                 self.regs[0] = v;
             }
@@ -123,11 +154,26 @@ impl Serial {
         }
         Ok(())
     }
+    fn fifo_flags(&self) -> u32 {
+        if self.regs[0] & FIFOEN == 0 {
+            return 0;
+        }
+        (if self.tx.fifo_empty() { TXFE } else { 0 })
+            | (if self.rx.len() == FIFO_CAPACITY {
+                RXFF
+            } else {
+                0
+            })
+    }
     pub fn irq(&mut self, now: u64) -> bool {
+        self.advance(now);
+        let fifo = self.fifo_flags();
         self.regs[0] & 1 != 0
             && ((!self.rx.is_empty() && self.regs[0] & ((1 << 5) | 4) == ((1 << 5) | 4))
                 || (self.tx.ready(now) && self.regs[0] & ((1 << 7) | 8) == ((1 << 7) | 8))
-                || (self.tx.complete(now) && self.regs[0] & ((1 << 6) | 8) == ((1 << 6) | 8))
+                || (self.regs[7] & self.regs[0] & TC != 0)
+                || (fifo & TXFE != 0 && self.regs[0] & ((1 << 30) | 8) == ((1 << 30) | 8))
+                || (fifo & RXFF != 0 && self.regs[0] & ((1 << 31) | 4) == ((1 << 31) | 4))
                 || (self.regs[7] & (1 << 3) != 0 && self.regs[2] & 1 != 0))
     }
     pub fn next(&self) -> Option<u64> {
