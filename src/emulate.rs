@@ -1,5 +1,5 @@
 //! Standalone Rust runner. It has no Synthphone paths or startup expectations.
-use super::{fs, rtt::Rtt, PathBuf, Result};
+use super::{fs, rtt::Rtt, serial_input, PathBuf, Result};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{OsStr, OsString},
@@ -13,7 +13,7 @@ use virtual_daisy::{
 };
 
 fn help() -> &'static str {
-    "Usage: virtual-daisy demo --board rev5 --out results/demo\n       virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n         [--duration-ms 1000] [--max-steps 50000000] [--input audio.wav] [--resample-input] [--qspi flash.vdnor]\n         [--instruction-pacing modeled|one-cycle] [--i2c-sink 1:0x3c] [--rtt]\n\nRust only. No Renode or .NET installation is needed. Captures get a new subdirectory; earlier runs are preserved."
+    "Usage: virtual-daisy demo --board rev5 --out results/demo\n       virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n         [--duration-ms 1000] [--max-steps 50000000] [--input audio.wav] [--resample-input] [--qspi flash.vdnor]\n         [--instruction-pacing modeled|one-cycle] [--i2c-sink 1:0x3c] [--rtt] [--serial-in actions.csv]\n\nRust only. No Renode or .NET installation is needed. Captures get a new subdirectory; earlier runs are preserved."
 }
 pub(super) fn parse_pacing(value: &OsStr) -> Result<InstructionPacing> {
     match value.to_str() {
@@ -50,6 +50,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut input = None;
     let mut resample_input = false;
     let mut qspi = None;
+    let mut serial_input = None;
     let mut recorder = None;
     let mut capture_rtt = false;
     let mut pacing = InstructionPacing::default();
@@ -82,6 +83,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
             "--out" => out = Some(PathBuf::from(value)),
             "--input" => input = Some(PathBuf::from(value)),
             "--qspi" => qspi = Some(PathBuf::from(value)),
+            "--serial-in" => serial_input = Some(PathBuf::from(value)),
             "--i2c-sink" => {
                 if recorder.is_some() {
                     return Err("Specify one --i2c-sink endpoint".into());
@@ -125,9 +127,17 @@ pub fn run(args: &[OsString]) -> Result<()> {
     if demo && (recorder.is_some() || capture_rtt) {
         return Err("Use emulate to attach an I2C sink or capture RTT".into());
     }
+    if demo && serial_input.is_some() {
+        return Err("Use emulate to replay USART1 input".into());
+    }
     if resample_input && input.is_none() {
         return Err("--resample-input requires --input audio.wav".into());
     }
+    let serial_source = serial_input.map(fs::read_to_string).transpose()?;
+    let mut incoming = match &serial_source {
+        Some(csv) => serial_input::parse(csv, duration)?,
+        None => Default::default(),
+    };
     let image = if demo {
         demo_image()
     } else {
@@ -172,8 +182,18 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut audio = Vec::new();
     let mut serial = Vec::new();
     let mut failure = None;
+    let mut sent = 0;
     // Drain output throughout the run so long captures do not retain board FIFOs.
-    for end in (1..=duration).map(|ms| ms * 1_000_000) {
+    'capture: for ms in 0..duration {
+        while let Some(&(time, byte)) = incoming.front().filter(|&&(time, _)| time == ms) {
+            if let Err(error) = machine.receive_serial(&[byte]) {
+                failure = Some(format!("USART1 input at {time} ms failed. {error}"));
+                break 'capture;
+            }
+            incoming.pop_front();
+            sent += 1;
+        }
+        let end = (ms + 1) * 1_000_000;
         let advance = machine
             .run_until(end, steps.saturating_sub(machine.steps()))
             .map_err(|error| error.to_string());
@@ -234,7 +254,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     }
     let report=format!("backend=rust\nboard={}\ncodec={}\nfirmware_sha256={hash}\nelapsed_ns={}\nscheduler_steps={}\nfinal_pc=0x{:08x}\ncfsr=0x{:08x}\nhfsr=0x{:08x}\naudio_frames={}\nsample_rate={rate_text}\nserial_bytes={}\nhardware_equivalence=UNVERIFIED\n",board.id(),board.codec(),machine.time_ns(),machine.steps(),machine.registers()[15],machine.read32(0xe000ed28)?,machine.read32(0xe000ed2c)?,audio.len(),serial.len());
     let report = format!(
-        "sdk_version={}\nstatus={}\naudio_boundary=serial\ninstruction_pacing={pacing}\nrtt_capture={capture_rtt}\ni2c_writes={writes}\ninput_mode={}\ninput_source_hz={}\nsystem_resets={}\nqueued_input_frames={}\naudio_frames_generated={}\nsai_underruns={}\nsai_overruns={}\nmixed_sample_rates={}\n{report}error={}\n",
+        "sdk_version={}\nstatus={}\naudio_boundary=serial\ninstruction_pacing={pacing}\nrtt_capture={capture_rtt}\ni2c_writes={writes}\nserial_in_bytes={sent}\ninput_mode={}\ninput_source_hz={}\nsystem_resets={}\nqueued_input_frames={}\naudio_frames_generated={}\nsai_underruns={}\nsai_overruns={}\nmixed_sample_rates={}\n{report}error={}\n",
         env!("CARGO_PKG_VERSION"),
         if failure.is_none() {
             "completed"
@@ -253,6 +273,9 @@ pub fn run(args: &[OsString]) -> Result<()> {
     }
     if let Some(bytes) = flash_input {
         fs::write(directory.join("input.vdnor"), bytes)?;
+    }
+    if let Some(csv) = serial_source {
+        fs::write(directory.join("serial-in.csv"), csv)?;
     }
     fs::write(directory.join("memory.txt"), machine.memory_report())?;
     if machine.nonvolatile_revision() != flash_revision {

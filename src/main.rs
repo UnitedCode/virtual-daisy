@@ -30,6 +30,8 @@ mod sai_probe;
 #[path = "../cpu/fixtures/saturation_probe.rs"]
 mod saturation_probe;
 mod sdram_probe;
+#[cfg(feature = "rust-host")]
+mod serial_input;
 mod settings_probe;
 mod source_archive;
 mod storage_probe;
