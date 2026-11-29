@@ -87,7 +87,7 @@ public static class DaisyKeyboardHost
                 || (fields[1]=="save" && fields.Length==3 && fields[2].Length>0 && fields[2].All(c=>char.IsLetterOrDigit(c)||c=='-'||c=='_'));
             if(!valid)throw new InvalidDataException("Invalid keyboard scenario action");
         }
-        using var log=new StreamWriter(prefix+".rtt");
+        using var log=File.Create(prefix+".rtt");
         var bus=(SystemBus)machine["sysbus"];
         System.Collections.Generic.IEnumerable<ulong> addresses;
         ulong rtt=bus.TryGetAllSymbolAddresses("_SEGGER_RTT",out addresses)?addresses.Single():0;
@@ -102,7 +102,7 @@ public static class DaisyKeyboardHost
                 if(rtt!=0) {
                     uint buffer=bus.ReadDoubleWord(rtt+28),capacity=bus.ReadDoubleWord(rtt+32),write=bus.ReadDoubleWord(rtt+36),read=bus.ReadDoubleWord(rtt+40);
                     if(capacity>0&&capacity<=65536&&read<capacity&&write<capacity) {
-                        while(read!=write){log.Write((char)bus.ReadByte(buffer+read));read=(read+1)%capacity;}
+                        while(read!=write){log.WriteByte(bus.ReadByte(buffer+read));read=(read+1)%capacity;}
                         bus.WriteDoubleWord(rtt+40,read);log.Flush();
                     }
                 }

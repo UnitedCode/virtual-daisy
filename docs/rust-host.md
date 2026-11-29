@@ -117,7 +117,8 @@ conversions on the trigger write, as the Renode keyboard runner does. The defaul
 models sampling and conversion clocks. The report records which mode ran.
 
 Replay models the analog mux wiring and provides an I²C write sink for the OLED.
-The Renode command also collects firmware RTT logs.
+If the ELF contains `_SEGGER_RTT`, the runner drains its first up channel into
+`keyboard.rtt`. Keep symbols in the ELF when you need the log.
 
 ## Audio and serial
 

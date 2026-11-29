@@ -1,5 +1,5 @@
 //! Replay the reference keyboard scenario on the standalone Rust host.
-use super::{emulate, fs, PathBuf, Result};
+use super::{emulate, fs, rtt::Rtt, PathBuf, Result};
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, ffi::OsString, path::Path, rc::Rc};
 use virtual_daisy::{
@@ -95,11 +95,16 @@ fn replay(
     directory: &Path,
     actions: Vec<(u64, Action<'_>)>,
     midi: &mut Vec<(u64, u8)>,
+    rtt: &mut Option<Rtt>,
 ) -> Result<()> {
     for (time, action) in actions {
         while machine.time_ns() < time {
             let end = time.min(machine.time_ns().saturating_add(100_000_000));
-            machine.run_until(end, 80_000_000)?;
+            let result = machine.run_until(end, 80_000_000);
+            if let Some(log) = rtt {
+                log.drain(machine)?;
+            }
+            result?;
             midi.extend(machine.take_serial());
         }
         match action {
@@ -171,9 +176,17 @@ pub fn run(args: &[OsString]) -> Result<()> {
     fs::write(directory.join("firmware.elf"), &firmware)?;
     fs::write(directory.join("scenario.csv"), csv.as_bytes())?;
     let mut midi = Vec::new();
-    let mut failure = replay(&mut machine, &keyboard, &directory, actions, &mut midi)
-        .err()
-        .map(|error| error.to_string());
+    let mut rtt = Rtt::open(&firmware, &directory.join("keyboard.rtt"))?;
+    let mut failure = replay(
+        &mut machine,
+        &keyboard,
+        &directory,
+        actions,
+        &mut midi,
+        &mut rtt,
+    )
+    .err()
+    .map(|error| error.to_string());
     midi.extend(machine.take_serial());
     keyboard
         .borrow()

@@ -24,6 +24,8 @@ mod platform;
 mod probe;
 #[path = "../cpu/fixtures/psr_probe.rs"]
 mod psr_probe;
+#[cfg(feature = "rust-host")]
+mod rtt;
 mod sai_probe;
 #[path = "../cpu/fixtures/saturation_probe.rs"]
 mod saturation_probe;
