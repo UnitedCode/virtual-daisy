@@ -1,4 +1,4 @@
-//! TIM2 internal-clock up-counter, update and output-compare interrupts.
+//! TIM2 internal-clock edge-aligned counter, update and compare interrupts.
 use crate::clock::Rate;
 
 const NS_PER_SECOND: u128 = 1_000_000_000;
@@ -60,10 +60,10 @@ impl Timer {
         }
         match offset {
             0 => {
-                if value & (7 << 4) != 0 {
-                    return Err("TIM2 center/down counting unsupported");
+                if value & (3 << 5) != 0 {
+                    return Err("TIM2 center-aligned counting is unsupported");
                 }
-                self.regs[0] = value & 0xb8f;
+                self.regs[0] = value & 0xb9f;
             }
             0x10 => self.regs[4] &= value,
             0x14 => {
@@ -71,10 +71,10 @@ impl Timer {
                     return Err("TIM2 supports software update and compare events");
                 }
                 if value & 1 != 0 {
-                    self.counter = 0;
                     self.ticks = 0;
                     self.fraction = 0;
                     self.update(false);
+                    self.counter = self.reload_count();
                 }
                 self.regs[4] |= value & COMPARE_FLAGS;
             }
@@ -111,21 +111,41 @@ impl Timer {
     fn compare_preloaded(&self, channel: usize) -> bool {
         self.regs[6 + channel / 2] & (1 << (3 + (channel % 2) * 8)) != 0
     }
-    fn update(&mut self, overflow: bool) {
+    fn update(&mut self, rollover: bool) {
         if self.regs[0] & 2 != 0 {
             return;
         }
         self.psc = self.regs[10];
         self.arr = self.regs[11];
         self.compare.copy_from_slice(&self.regs[13..17]);
-        if overflow || self.regs[0] & 4 == 0 {
+        if rollover || self.regs[0] & 4 == 0 {
             self.regs[4] |= 1;
         }
         if self.regs[0] & 8 != 0 {
             self.regs[0] &= !1;
         }
     }
-    fn until_overflow(&self) -> u64 {
+    fn counts_down(&self) -> bool {
+        self.regs[0] & (1 << 4) != 0
+    }
+    fn reload_count(&self) -> u32 {
+        if self.counts_down() {
+            self.arr
+        } else {
+            0
+        }
+    }
+    fn after_steps(&self, start: u32, steps: u32) -> u32 {
+        if self.counts_down() {
+            start - steps
+        } else {
+            start + steps
+        }
+    }
+    fn until_rollover(&self) -> u64 {
+        if self.counts_down() {
+            return u64::from(self.counter) + 1;
+        }
         // CNT can be written above ARR. It then wraps at the counter's width.
         u64::from(if self.counter <= self.arr {
             self.arr
@@ -138,11 +158,18 @@ impl Timer {
         if (steps == 0 && !wraps) || self.regs[4] & COMPARE_FLAGS == COMPARE_FLAGS {
             return;
         }
-        let end = start.saturating_add(steps).min(self.arr);
+        let end = self.after_steps(start, steps);
+        let down = self.counts_down();
+        let reload = self.reload_count();
         let mut matched = 0;
         for (channel, &compare) in self.compare.iter().enumerate() {
-            if (compare > start && compare <= end)
-                || (wraps && (compare == 0 || compare > self.arr))
+            let crossed = if down {
+                compare < start && compare >= end
+            } else {
+                compare > start && compare <= end
+            };
+            if (crossed && compare <= self.arr)
+                || (wraps && (compare == reload || compare > self.arr))
             {
                 matched |= 1 << (channel + 1);
             }
@@ -175,17 +202,17 @@ impl Timer {
         self.frequency_denominator = rate.denominator;
         let divider = u128::from(self.psc) + 1;
         let steps = ticks / divider;
-        let distance = u128::from(self.until_overflow());
+        let distance = u128::from(self.until_rollover());
         if steps < distance {
             self.latch_compares(self.counter, steps as u32, false);
             self.ticks = (ticks % divider) as u32;
-            self.counter = self.counter.wrapping_add(steps as u32);
+            self.counter = self.after_steps(self.counter, steps as u32);
             return;
         }
         self.latch_compares(self.counter, (distance - 1) as u32, true);
         ticks -= distance * divider;
-        self.counter = 0;
         self.update(true);
+        self.counter = self.reload_count();
         if self.regs[0] & 1 == 0 || self.arr == 0 {
             self.ticks = 0;
             self.fraction = 0;
@@ -196,9 +223,9 @@ impl Timer {
         let divider = u128::from(self.psc) + 1;
         let steps = ticks / divider;
         let period = u128::from(self.arr) + 1;
-        self.latch_compares(0, steps.min(period - 1) as u32, steps >= period);
+        self.latch_compares(self.counter, steps.min(period - 1) as u32, steps >= period);
         self.ticks = (ticks % divider) as u32;
-        self.counter = (steps % period) as u32;
+        self.counter = self.after_steps(self.counter, (steps % period) as u32);
     }
     pub fn irq(&self) -> bool {
         self.regs[4] & self.regs[3] & (1 | COMPARE_FLAGS) != 0
@@ -208,15 +235,20 @@ impl Timer {
         if self.regs[0] & 1 == 0 || self.arr == 0 {
             return None;
         }
-        let mut steps = self.until_overflow();
+        let mut steps = self.until_rollover();
         let enabled = self.regs[3] & !self.regs[4] & COMPARE_FLAGS;
         if enabled != 0 {
             for (channel, &compare) in self.compare.iter().enumerate() {
-                if enabled & (1 << (channel + 1)) != 0
-                    && compare > self.counter
-                    && compare <= self.arr
-                {
-                    steps = steps.min(u64::from(compare - self.counter));
+                if enabled & (1 << (channel + 1)) == 0 || compare > self.arr {
+                    continue;
+                }
+                let distance = if self.counts_down() {
+                    self.counter.checked_sub(compare)
+                } else {
+                    compare.checked_sub(self.counter)
+                };
+                if let Some(distance) = distance.filter(|&distance| distance != 0) {
+                    steps = steps.min(u64::from(distance));
                 }
             }
         }
@@ -391,6 +423,44 @@ mod tests {
         assert_eq!(t.next_ns(MHZ), Some(2000));
         t.advance(2000, MHZ);
         assert!(t.irq());
+    }
+
+    #[test]
+    fn downcounter_uses_compare_deadlines_and_loads_new_arr_on_underflow() {
+        const DIR: u32 = 1 << 4;
+        let mut t = Timer::default();
+        t.write(0, DIR | 128).unwrap();
+        t.write(0x2c, 9).unwrap();
+        t.write(0x34, 6).unwrap();
+        t.write(0x38, 12).unwrap();
+        t.write(0x14, 1).unwrap();
+        assert_eq!(t.read(0x24).unwrap(), 9);
+        t.write(0x10, 0).unwrap();
+        t.write(0xc, 1 | 2).unwrap();
+        t.write(0, DIR | 128 | 1).unwrap();
+        assert_eq!(t.next_ns(MHZ), Some(3000));
+        t.advance(2999, MHZ);
+        assert!(!t.irq());
+        assert_eq!(t.next_ns(MHZ), Some(1));
+        t.advance(1, MHZ);
+        assert_eq!(t.read(0x24).unwrap(), 6);
+        assert!(t.irq());
+        t.write(0x10, !2).unwrap();
+
+        t.write(0x2c, 5).unwrap();
+        t.write(0x28, 1).unwrap();
+        assert_eq!(t.next_ns(MHZ), Some(7000));
+        t.advance(6999, MHZ);
+        assert_eq!(t.read(0x24).unwrap(), 0);
+        assert!(!t.irq());
+        t.advance(1, MHZ);
+        assert_eq!(t.read(0x24).unwrap(), 5);
+        assert_eq!(t.read(0x10).unwrap() & 7, 1 | 4);
+        t.write(0x10, 0).unwrap();
+        assert_eq!(t.next_ns(MHZ), Some(12_000));
+        t.advance(27_000, MHZ);
+        assert_eq!(t.read(0x24).unwrap(), 4);
+        assert_eq!(t.next_ns(MHZ), Some(9000));
     }
 
     #[test]

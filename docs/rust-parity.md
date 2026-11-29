@@ -511,7 +511,7 @@ this run at 200,000,003 ns, three ns beyond the requested boundary.
 | SysTick silicon scope | Selectable core and core/8 clocks, matching revision V. Earlier revision-Y behavior without the /8 divider is not a selectable silicon profile; see [ES0392](https://www.st.com/resource/en/errata_sheet/es0392-stm32h747xibixg-device-errata-stmicroelectronics.pdf), SysTick external-clock erratum. Board codec revisions do not identify the die revision. |
 | Audio | Stereo serial PCM, codec routing/power/mute and validated clocks. Exact rational rate is recorded. Converter analog noise, clipping curves and complete filter coefficients/rounding are not modeled. |
 | Memory | Populated H750 memories, shared cache/fabric, FMC SDRAM, internal flash and external IS25LP064A controller/chip models. Retention, electrical signal integrity and physical contention timing are unverified. |
-| General peripherals | GPIO A–K with EXTI lines 0–15; DMA1 word transfers for SAI/explicit requests; USART1 eight data bits with selectable baud settings and stop bits; TIM2 internal up-counter with update and match IRQs; blocking seven-bit I²C1/2 master reads and writes; finite software ADC1/2 regular sequences. Other modes/peripherals require models. |
+| General peripherals | GPIO A–K with EXTI lines 0–15; DMA1 word transfers for SAI/explicit requests; USART1 eight data bits with selectable baud settings and stop bits; TIM2 internal up/down-counter with update and match IRQs; blocking seven-bit I²C1/2 master reads and writes; finite software ADC1/2 regular sequences. Other modes/peripherals require models. |
 | Reset | Keyed SYSRESETREQ and modeled RCC controller resets. Reset transient timing, brownout and the boot ROM are not modeled. |
 | Carrier hardware | Supplied by each project through `Carrier`; no implicit screen, keypad, pots, USB or Bluetooth device. |
 | Physical acceptance | No independent real-board trace/audio captures have been compared. Reports retain `hardware_equivalence=UNVERIFIED`. |
@@ -1256,3 +1256,12 @@ the programmed CCR value, while the comparator uses the active value until an
 update. The test checks transfer on rollover and software UG, and retention
 when UDIS suppresses an update.
 [RM0433, TIM2 output compare preload](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)
+
+### TIM2 down-counting (v0.2.68)
+
+With DIR set, TIM2 reloads CNT from ARR on UG and counts down to zero. The
+next edge underflows, applies pending ARR and PSC values, and asserts UIF.
+Compare matches can wake firmware on the way down. The test covers exact
+deadlines around a compare and underflow, followed by a batched advance
+across repeated down-counting periods.
+[RM0433, TIM2 edge-aligned down-counting](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)
