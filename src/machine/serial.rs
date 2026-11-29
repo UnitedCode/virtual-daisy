@@ -43,14 +43,25 @@ impl Serial {
         self.tail = tail;
         completed
     }
-    fn divisor(&self) -> Result<u32, &'static str> {
-        if self.regs[0] & ((1 << 12) | (1 << 28) | (1 << 10) | (1 << 15)) != 0
-            || self.regs[1] & 0x3000 != 0
-            || self.regs[11] != 0
-        {
-            return Err("USART1 supports 8N1, oversampling16 and prescaler1");
+    fn period(&self, rate: Rate) -> Result<FramePeriod, &'static str> {
+        if self.regs[0] & ((1 << 12) | (1 << 28) | (1 << 10)) != 0 {
+            return Err("USART1 supports eight data bits without parity");
         }
-        Ok(self.regs[3] & 65535)
+        let brr = self.regs[3] & 0xffff;
+        let over8 = self.regs[0] & (1 << 15) != 0;
+        let divisor = if over8 {
+            (brr & 0xfff0) | ((brr & 7) << 1)
+        } else {
+            brr
+        };
+        if divisor < 16 {
+            return Err("USART1 baud divisor is below 16");
+        }
+        let prescalers = [1, 2, 4, 6, 8, 10, 12, 16, 32, 64, 128, 256];
+        let prescaler = prescalers[((self.regs[11] & 15) as usize).min(11)];
+        let clocks_per_bit = (divisor >> u32::from(over8)) * prescaler;
+        let stop = ((self.regs[1] >> 12) & 3) as usize;
+        FramePeriod::from_half_bits(rate, clocks_per_bit, 18 + [2, 1, 4, 3][stop])
     }
     pub fn advance(&mut self, now: u64) {
         while self.incoming.front().is_some_and(|v| v.0 <= now) {
@@ -75,7 +86,7 @@ impl Serial {
         }
     }
     pub fn receive(&mut self, bytes: &[u8], now: u64, rate: Rate) -> Result<(), &'static str> {
-        let period = FramePeriod::new(rate, self.divisor()?)?;
+        let period = self.period(rate)?;
         if self.regs[0] & 5 != 5 {
             return Err("USART1 receiver is not enabled");
         }
@@ -145,10 +156,8 @@ impl Serial {
                 if self.regs[0] & 9 != 9 {
                     return Err("USART1 transmitter is not enabled");
                 }
-                self.tx.configure_rate(
-                    rate.ok_or("USART1 kernel clock is stopped")?,
-                    self.divisor()?,
-                )?;
+                let period = self.period(rate.ok_or("USART1 kernel clock is stopped")?)?;
+                self.tx.set_period(period);
                 self.tx.write(v as u8, now)?;
                 self.regs[7] &= !TC;
             }
@@ -205,6 +214,28 @@ impl Serial {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eight_times_oversampling_prescaler_and_stop_bits_set_frame_deadlines() {
+        let mut serial = Serial::default();
+        let rate = Rate::new(64_000_000, 1);
+        serial.write(0x2c, 3, 0, None).unwrap(); // Divide kernel clock by six.
+        serial.write(0xc, 0x35, 0, None).unwrap(); // USARTDIV=58 in OVER8.
+        serial.write(4, 2 << 12, 0, None).unwrap(); // Two stop bits.
+        serial.write(0, FIFOEN | (1 << 15) | 13, 0, None).unwrap();
+        serial.write(0x28, 0x55, 0, Some(rate)).unwrap();
+        serial.write(0x28, 0x5a, 0, Some(rate)).unwrap();
+        serial.receive(&[0xa5, 0xaa], 0, rate).unwrap();
+        // 29 × 6 × 11 kernel ticks per frame at 64 MHz.
+        for (deadline, rx, tx) in [(29_907, 0xa5, 0x55), (59_813, 0xaa, 0x5a)] {
+            serial.advance(deadline - 1);
+            assert!(serial.take().is_empty());
+            assert_eq!(serial.read(0x1c, deadline - 1).unwrap() & (1 << 5), 0);
+            assert_ne!(serial.read(0x1c, deadline).unwrap() & (1 << 5), 0);
+            assert_eq!(serial.read(0x24, deadline).unwrap(), rx);
+            assert_eq!(serial.take(), vec![(deadline, tx)]);
+        }
+    }
 
     #[test]
     fn receive_carries_fraction_across_queued_slices() {
