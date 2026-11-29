@@ -3,7 +3,8 @@ use crate::clock::Rate;
 
 const NS_PER_SECOND: u128 = 1_000_000_000;
 const COMPARE_FLAGS: u32 = 0x1e;
-const COMPARE_PRELOAD: u32 = (1 << 3) | (1 << 11);
+const CAPTURE_OR_COMPARE_OUTPUT: u32 = 0x7878;
+const OUTPUT_ENABLE_OR_POLARITY: u32 = 0x3333;
 
 pub struct Timer {
     regs: [u32; 21],
@@ -49,11 +50,19 @@ impl Timer {
     }
     pub fn write(&mut self, offset: u32, value: u32) -> Result<(), &'static str> {
         self.read(offset)?;
-        if matches!(offset, 4 | 8 | 0x20) && value != 0 {
-            return Err("TIM2 trigger/capture/output modes are unsupported");
+        if matches!(offset, 4 | 8) && value != 0 {
+            return Err("TIM2 trigger and slave modes are unsupported");
         }
-        if matches!(offset, 0x18 | 0x1c) && value & !COMPARE_PRELOAD != 0 {
-            return Err("TIM2 CCMR supports frozen output compare and preload");
+        if matches!(offset, 0x18 | 0x1c)
+            && (value & !CAPTURE_OR_COMPARE_OUTPUT != 0
+                || [4, 12]
+                    .into_iter()
+                    .any(|shift| matches!((value >> shift) & 7, 1..=3)))
+        {
+            return Err("TIM2 CCMR supports frozen, forced and PWM output modes");
+        }
+        if offset == 0x20 && value & !OUTPUT_ENABLE_OR_POLARITY != 0 {
+            return Err("TIM2 CCER supports output enable and polarity only");
         }
         if offset == 0xc && value & !(1 | COMPARE_FLAGS) != 0 {
             return Err("TIM2 supports update and compare interrupts");
@@ -110,6 +119,34 @@ impl Timer {
     }
     fn compare_preloaded(&self, channel: usize) -> bool {
         self.regs[6 + channel / 2] & (1 << (3 + (channel % 2) * 8)) != 0
+    }
+    fn output_mode(&self, channel: usize) -> u32 {
+        (self.regs[6 + channel / 2] >> (4 + (channel % 2) * 8)) & 7
+    }
+    pub fn output_levels(&self) -> u8 {
+        let enable = self.regs[8];
+        if enable & 0x1111 == 0 {
+            return 0;
+        }
+        let mut levels = 0;
+        let down = self.counts_down();
+        for channel in 0..4 {
+            if enable & (1 << (channel * 4)) == 0 {
+                continue;
+            }
+            let active = match self.output_mode(channel) {
+                5 => true,
+                mode @ (6 | 7) => {
+                    let compare = self.compare[channel];
+                    let pwm1 = self.counter < compare || down && self.counter == compare;
+                    pwm1 ^ (mode == 7)
+                }
+                _ => false,
+            };
+            let inverted = enable & (1 << (channel * 4 + 1)) != 0;
+            levels |= u8::from(active ^ inverted) << channel;
+        }
+        levels
     }
     fn update(&mut self, rollover: bool) {
         if self.regs[0] & 2 != 0 {
@@ -237,9 +274,12 @@ impl Timer {
         }
         let mut steps = self.until_rollover();
         let enabled = self.regs[3] & !self.regs[4] & COMPARE_FLAGS;
-        if enabled != 0 {
+        let outputs = self.regs[8] & 0x1111;
+        if enabled != 0 || outputs != 0 {
             for (channel, &compare) in self.compare.iter().enumerate() {
-                if enabled & (1 << (channel + 1)) == 0 || compare > self.arr {
+                let output_edge =
+                    outputs & (1 << (channel * 4)) != 0 && self.output_mode(channel) >= 6;
+                if (enabled & (1 << (channel + 1)) == 0 && !output_edge) || compare > self.arr {
                     continue;
                 }
                 let distance = if self.counts_down() {
@@ -423,6 +463,25 @@ mod tests {
         assert_eq!(t.next_ns(MHZ), Some(2000));
         t.advance(2000, MHZ);
         assert!(t.irq());
+    }
+
+    #[test]
+    fn downcount_pwm_changes_level_on_compare_and_underflow() {
+        const DIR: u32 = 1 << 4;
+        let mut t = configured(DIR | 1);
+        t.write(0x34, 6).unwrap();
+        t.write(0x18, 7 << 4).unwrap(); // PWM2
+        t.write(0x20, 1).unwrap();
+        t.write(0x14, 1).unwrap();
+        t.write(0x10, 0).unwrap();
+        assert_eq!(t.output_levels(), 1);
+        assert_eq!(t.next_ns(MHZ), Some(3000));
+        t.advance(3000, MHZ);
+        assert_eq!(t.output_levels(), 0);
+        assert!(!t.irq());
+        assert_eq!(t.next_ns(MHZ), Some(7000));
+        t.advance(7000, MHZ);
+        assert_eq!(t.output_levels(), 1);
     }
 
     #[test]

@@ -182,6 +182,47 @@ fn tim2_compare_interrupt_wakes_firmware_before_the_counter_wraps() {
 }
 
 #[test]
+fn tim2_pwm_routes_steady_edges_through_gpio_af1() {
+    const TIM2: u32 = 0x40000000;
+    const GPIOA: u32 = 0x58020000;
+    let mut code = firmware();
+    code[0x80..0x84].copy_from_slice(&[0x30, 0xbf, 0xfe, 0xe7]); // WFI; b .
+    let mut m = Machine::from_binary(Board::Rev5, &code).unwrap();
+    m.write32(0x580244e0, 1).unwrap(); // GPIOA gate.
+    let moder = m.read32(GPIOA).unwrap();
+    m.write32(GPIOA, (moder & !15) | 10).unwrap();
+    m.write32(GPIOA + 0x20, 0x11).unwrap(); // PA0/PA1 to AF1.
+    m.write32(0x580244e8, 1).unwrap(); // TIM2 gate.
+    for (offset, value) in [
+        (0x28, 63),
+        (0x2c, 9),
+        (0x34, 3),
+        (0x38, 6),
+        (0x18, (6 << 4) | (7 << 12)),
+        (0x20, 0x11),
+        (0x14, 1),
+        (0, 1),
+    ] {
+        m.write32(TIM2 + offset, value).unwrap();
+    }
+    m.write32(0x58000004, 1).unwrap(); // Falling edge on default route PA0.
+    m.write32(0x58000080, 1).unwrap();
+
+    // Start sampling in the second period so each channel has gone through
+    // both its update and compare boundaries.
+    for (time, state) in [(11_000, 1), (14_000, 0), (17_000, 2), (21_000, 1)] {
+        m.run_until(time, 500).unwrap();
+        assert_eq!(m.read32(GPIOA + 0x10).unwrap() & 3, state);
+    }
+    assert_eq!(m.read32(0x58000088).unwrap() & 1, 1);
+    m.write32(GPIOA + 0x20, 0x10).unwrap(); // Disconnect PA0 from the timer.
+    assert_eq!(m.read32(GPIOA + 0x10).unwrap() & 3, 0);
+    m.write32(GPIOA + 0x20, 0x11).unwrap();
+    m.write32(0x58024490, 1).unwrap(); // TIM2 reset drops its output.
+    assert_eq!(m.read32(GPIOA + 0x10).unwrap() & 3, 0);
+}
+
+#[test]
 fn i2c_reload_keeps_a_single_carrier_write_and_busy_until_stop() {
     use std::{cell::RefCell, rc::Rc};
     use virtual_daisy::machine::{Carrier, Error};

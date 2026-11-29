@@ -215,6 +215,13 @@ public static class DaisyHost
             File.WriteAllBytes(args[3]+".half-site.bin",BitConverter.GetBytes(site));
             emulation.Dispose();return;
         }
+        if(args[5]=="tim2-pwm") {
+            bus.LoadELF(Path.Combine(Path.GetDirectoryName(args[3]),"tim2_pwm-probe.elf"));
+            cpu.VectorTableOffset=0x6000;cpu.SP=bus.ReadDoubleWord(0x6000);cpu.PC=bus.ReadDoubleWord(0x6004);
+            emulation.RunFor(TimeInterval.FromMilliseconds(2));
+            File.WriteAllBytes(args[3]+".tim2-pwm.bin",bus.ReadBytes(0x20019000UL,28));
+            emulation.Dispose();return;
+        }
         if(args[5]=="instruction-clock" || args[5]=="instruction-clock-control" || args[5]=="instruction-clock-coarse-control") {
             if(args[5]=="instruction-clock-control") ((DaisyCortexM)cpu).DisablePrefixTime();
             if(args[5]=="instruction-clock-coarse-control") ((DaisyCortexM)cpu).CoarseProgress=true;

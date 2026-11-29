@@ -81,6 +81,7 @@ pub struct Seed {
     mux: [u32; 16],
     serial: Serial,
     timer: Timer,
+    timer_pins: u8,
     i2c: [I2c; 2],
     adc: BTreeMap<u32, u32>,
     adc_results: [VecDeque<u32>; 2],
@@ -155,6 +156,7 @@ impl Seed {
             mux: [0; 16],
             serial: Serial::default(),
             timer: Timer::default(),
+            timer_pins: 0,
             i2c: core::array::from_fn(|_| I2c::default()),
             adc: BTreeMap::new(),
             adc_results: Default::default(),
@@ -257,6 +259,7 @@ impl Seed {
         self.exti = Exti::default();
         self.memory.reset_registers();
         self.timer = Timer::default();
+        self.sync_timer_pins()?;
         self.i2c = core::array::from_fn(|_| I2c::default());
         self.adc.clear();
         self.adc_results = Default::default();
@@ -379,6 +382,7 @@ impl Seed {
         self.serial.advance(self.now);
         let timer_rate = self.timer_rate()?;
         self.timer.advance(ns as u64, timer_rate);
+        self.sync_timer_pins()?;
         self.advance_adc(ns as u64)?;
         let qrate = self.clock.qspi_clock()?;
         self.peripherals
@@ -466,6 +470,34 @@ impl Seed {
         } else {
             Ok(None)
         }
+    }
+    fn sync_timer_pins(&mut self) -> Result<(), &'static str> {
+        // AF1 pin routes used by the reference platform for TIM2_CH1–4.
+        const ROUTES: [&[(usize, u32)]; 4] = [
+            &[(0, 0), (0, 5), (0, 15)],
+            &[(0, 1), (1, 3)],
+            &[(0, 2), (1, 10)],
+            &[(0, 3), (1, 11)],
+        ];
+        let levels = self.timer.output_levels();
+        let changed = self.timer_pins ^ levels;
+        if changed == 0 {
+            return Ok(());
+        }
+        for (channel, pins) in ROUTES.into_iter().enumerate() {
+            let mask = 1 << channel;
+            if changed & mask == 0 {
+                continue;
+            }
+            for &(port, pin) in pins {
+                self.update_gpio(port, |gpio| {
+                    gpio.drive_alternate_pin(pin, 1, levels & mask != 0);
+                    Ok(())
+                })?;
+            }
+        }
+        self.timer_pins = levels;
+        Ok(())
     }
     pub(super) fn take_exti_event(&mut self) -> bool {
         self.exti.take_event()
@@ -781,6 +813,7 @@ impl Seed {
                     self.rate = rate;
                 }
                 self.sync_memory()?;
+                self.sync_timer_pins()?;
             }
             0x52004000..=0x52004fff => {
                 self.fmc.write(u64::from(a - 0x52004000), v)?;
@@ -794,7 +827,10 @@ impl Seed {
                 self.memory.fabric.axi.write(u64::from(a - 0x51000000), v)?
             }
             0x40011000..=0x4001102c => self.write_serial(a - 0x40011000, v)?,
-            0x40000000..=0x40000050 => self.timer.write(a - 0x40000000, v)?,
+            0x40000000..=0x40000050 => {
+                self.timer.write(a - 0x40000000, v)?;
+                self.sync_timer_pins()?;
+            }
             0x40020800..=0x4002083f => {
                 if v & !127 != 0 {
                     return Err("DMAMUX synchronization is unsupported");
