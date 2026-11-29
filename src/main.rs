@@ -15,6 +15,8 @@ mod guest;
 #[path = "../cpu/fixtures/half_probe.rs"]
 mod half_probe;
 mod instruction_clock_probe;
+#[cfg(feature = "rust-host")]
+mod keyboard_native;
 mod level_check;
 #[path = "../cpu/fixtures/long_multiply_probe.rs"]
 mod long_multiply_probe;
@@ -1361,6 +1363,10 @@ fn cli_main() -> Result<()> {
     #[cfg(feature = "rust-host")]
     if args.first().is_some_and(|s| s == "emulate" || s == "demo") {
         return emulate::run(&args);
+    }
+    #[cfg(feature = "rust-host")]
+    if args[0] == "keyboard-native" {
+        return keyboard_native::run(&args[1..]);
     }
     if args.len() == 2 && args[0] == "autotune-analyze" {
         return autotune_check::analyze(Path::new(&args[1]));
