@@ -10,8 +10,9 @@ cycle-for-cycle equivalence has not been established.**
 ## Current checkpoint
 
 The Rust host boots the production Synthphone ELF on all three board profiles.
-Seventeen ARM tests pass with saved Renode probe data. Independent QEMU fixtures
-check CPU behavior including [interrupt masks and supervisor calls](#interrupt-masks-and-supervisor-calls-v0242).
+Nineteen ARM tests pass with the saved Renode probe data available. Independent
+QEMU fixtures check CPU behavior including
+[interrupt masks and supervisor calls](#interrupt-masks-and-supervisor-calls-v0242).
 
 Firmware can also use GPIO edge interrupts and WFE events, TIM2 compare
 interrupts, ADC regular scans, I²C address probing and event interrupts, and
@@ -40,11 +41,11 @@ same ELF and input, the default Rust host produces 3,238 frames and Renode
 The [longer production captures](#matched-current-firmware-audio) also
 differ after compensating for a constant delay.
 
-**Keyboard MIDI** matches the 48-byte All Notes Off burst and nine control and
-note bytes from Renode in a 350 ms Rev7 replay with
-[one-cycle pacing](rust-host.md#compare-instruction-pacing). The same replay
-with default pacing spent more time in the scan interrupt and delayed the
-lower-priority MIDI work. Startup and byte timestamps still differ.
+**Keyboard MIDI** matches all 93 bytes in their original checkpoint windows in
+the 350 ms Rev7 replay with
+[one-cycle pacing and immediate ADC timing](rust-host.md#replay-keyboard-keyboard).
+Scan counts and the 813-byte RTT log also match. Byte completion times differ
+by up to 29.628 µs.
 
 **Still open:** production waveform alignment and instruction/pipeline timing.
 Physical audio, converter filters, electrical behavior and complete carrier UI
@@ -511,7 +512,7 @@ this run at 200,000,003 ns, three ns beyond the requested boundary.
 | SysTick silicon scope | Selectable core and core/8 clocks, matching revision V. Earlier revision-Y behavior without the /8 divider is not a selectable silicon profile; see [ES0392](https://www.st.com/resource/en/errata_sheet/es0392-stm32h747xibixg-device-errata-stmicroelectronics.pdf), SysTick external-clock erratum. Board codec revisions do not identify the die revision. |
 | Audio | Stereo serial PCM, codec routing/power/mute and validated clocks. Exact rational rate is recorded. Converter analog noise, clipping curves and complete filter coefficients/rounding are not modeled. |
 | Memory | Populated H750 memories, shared cache/fabric, FMC SDRAM, internal flash and external IS25LP064A controller/chip models. Retention, electrical signal integrity and physical contention timing are unverified. |
-| General peripherals | GPIO A–K with EXTI lines 0–15, DMA1 word transfers for SAI and explicit requests, USART1 eight data bits with selectable baud and stop bits, TIM2 edge-aligned counting with update and compare IRQs plus PWM, blocking seven-bit I²C1/2 master reads and writes, and finite software ADC1/2 regular sequences. Other modes and peripherals require models. |
+| General peripherals | GPIO A–K with EXTI lines 0–15, DMA1 word transfers for SAI and explicit requests, USART1 eight data bits with selectable baud and stop bits, TIM2 edge-aligned counting with update and compare IRQs plus PWM and toggle output, blocking seven-bit I²C1/2 master reads and writes, and finite software ADC1/2 regular sequences. Other modes and peripherals require models. |
 | Reset | Keyed SYSRESETREQ and modeled RCC controller resets. Reset transient timing, brownout and the boot ROM are not modeled. |
 | Carrier hardware | Supplied by each project through `Carrier`; no implicit screen, keypad, pots, USB or Bluetooth device. |
 | Physical acceptance | No independent real-board trace/audio captures have been compared. Reports retain `hardware_equivalence=UNVERIFIED`. |
@@ -1356,3 +1357,14 @@ The TX DMA IRQ arrives about 3.9 µs before the Rust mask and about 1.0 µs afte
 the Renode mask. That difference changes whether the audio handler reads
 one RX ring word before or after DMA writes it. The separate masked loopback
 guest matches both runtimes when the mask and input are held constant.
+
+### TIM2 compare toggle (v0.2.83)
+
+In toggle mode, TIM2 reverses the channel output on each compare match. AF1
+carries those edges to the GPIO pins even when compare IRQs are disabled and
+the status flags are already set. Batched advances retain the level after
+every complete period.
+
+The same ARM guest reads PA0 at three points in an up-count period on each
+side of a 64 MHz to 16 MHz clock change. Native Rust and Renode both report
+`1, 0, 0` at 64 MHz and `0, 1, 1` at 16 MHz.
