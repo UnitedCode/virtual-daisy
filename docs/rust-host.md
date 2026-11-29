@@ -53,6 +53,11 @@ Only override the methods your carrier uses:
 Defaults leave GPIO disconnected, ADC at zero and I²C devices absent. Rev5's
 WM8731 on I²C2/address `0x1a` belongs to the Seed, not your carrier.
 
+Firmware can route digital GPIO inputs to EXTI lines 0–15 through SYSCFG.
+Rising and falling edges from `pins` or `Machine::drive_pin` can raise an IRQ
+or wake a core waiting with WFE. For a contact that changes while firmware
+sleeps, return its next transition time from `next_event`.
+
 A master write that uses I²C `RELOAD` reaches the carrier as one byte slice.
 The bus stays busy through `TCR` and through software-end `TC`, until STOP.
 For a register-pointer write followed by a repeated START, the same carrier

@@ -1,4 +1,5 @@
 use super::{
+    exti::Exti,
     serial::Serial,
     timer::Timer,
     wire::{I2c, Transfer},
@@ -76,6 +77,7 @@ pub struct Seed {
     codec: Box<Peripheral>,
     peripherals: BTreeMap<u32, (u32, Peripheral)>,
     gpio: Vec<Peripheral>,
+    exti: Exti,
     memory: Box<SystemMemory>,
     itcm: Vec<u8>,
     pub(super) dtcm: Vec<u8>,
@@ -149,6 +151,7 @@ impl Seed {
             codec: Box::new(Peripheral::new(profile.codec_kind())),
             peripherals,
             gpio,
+            exti: Exti::default(),
             memory,
             itcm: vec![0; 65536],
             dtcm: vec![0; 131072],
@@ -254,6 +257,7 @@ impl Seed {
         for p in &mut self.gpio {
             p.reset();
         }
+        self.exti = Exti::default();
         self.memory.reset_registers();
         self.timer = Timer::default();
         self.i2c = core::array::from_fn(|_| I2c::default());
@@ -318,6 +322,9 @@ impl Seed {
             {
                 p.reset();
             }
+        }
+        if offset == 0x9c && value & (1 << 1) != 0 {
+            self.exti.routes = [0; 4];
         }
         if offset == 0x7c && value & (1 << 12) != 0 {
             self.fmc.reset();
@@ -463,7 +470,10 @@ impl Seed {
             Ok(None)
         }
     }
-    pub(super) fn interrupts(&mut self) -> [(usize, bool); 15] {
+    pub(super) fn take_exti_event(&mut self) -> bool {
+        self.exti.take_event()
+    }
+    pub(super) fn interrupts(&mut self) -> impl Iterator<Item = (usize, bool)> {
         let dma = self.peripherals[&0x40020000].1.dma_interrupts();
         let other = [
             (4, self.memory.flash_irq()),
@@ -487,13 +497,12 @@ impl Seed {
                     }),
             ),
         ];
-        std::array::from_fn(|i| {
-            if i < 8 {
-                ([11, 12, 13, 14, 15, 16, 17, 47][i], dma & (1 << i) != 0)
-            } else {
-                other[i - 8]
-            }
-        })
+        [11, 12, 13, 14, 15, 16, 17, 47]
+            .into_iter()
+            .enumerate()
+            .map(move |(i, irq)| (irq, dma & (1 << i) != 0))
+            .chain(other)
+            .chain(self.exti.interrupts())
     }
     fn outputs(&mut self) -> Result<[u16; 11], &'static str> {
         let mut r = [0; 11];
@@ -507,23 +516,46 @@ impl Seed {
         if let Some(carrier) = &mut self.carrier {
             let pins = carrier.pins(&outputs, self.now);
             for (port, (mask, levels)) in pins.into_iter().enumerate() {
-                for pin in 0..16 {
-                    if mask & (1 << pin) != 0 {
-                        self.gpio[port].drive_pin(pin, levels & (1 << pin) != 0)?;
-                    } else if self.carrier_masks[port] & (1 << pin) != 0 {
-                        self.gpio[port].release_pin(pin)?;
-                    }
+                let previous = self.carrier_masks[port];
+                if mask | previous != 0 {
+                    self.update_gpio(port, |gpio| {
+                        for pin in 0..16 {
+                            if mask & (1 << pin) != 0 {
+                                gpio.drive_pin(pin, levels & (1 << pin) != 0)?;
+                            } else if previous & (1 << pin) != 0 {
+                                gpio.release_pin(pin)?;
+                            }
+                        }
+                        Ok(())
+                    })?;
                 }
                 self.carrier_masks[port] = mask;
             }
         }
         Ok(())
     }
+    fn update_gpio(
+        &mut self,
+        port: usize,
+        update: impl FnOnce(&mut Peripheral) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        let gpio = &mut self.gpio[port];
+        if !self.exti.watches_gpio() {
+            return update(gpio);
+        }
+        let before = gpio.read(0x10)? as u16;
+        update(gpio)?;
+        self.exti
+            .observe_gpio(port, before, gpio.read(0x10)? as u16);
+        Ok(())
+    }
     pub(super) fn drive_pin(&mut self, port: u8, pin: u8, high: bool) -> Result<(), &'static str> {
         if port > 10 || pin > 15 {
             return Err("GPIO port/pin outside A0..K15");
         }
-        self.gpio[port as usize].drive_pin(u32::from(pin), high)
+        self.update_gpio(usize::from(port), |gpio| {
+            gpio.drive_pin(u32::from(pin), high)
+        })
     }
     pub(super) fn receive_serial(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
         let rate = self
@@ -649,6 +681,10 @@ impl Seed {
             return Err("unsupported peripheral access width");
         }
         match a {
+            0x58000000..=0x580003ff => self.exti.read(a - 0x58000000),
+            0x58000408 | 0x5800040c | 0x58000410 | 0x58000414 => {
+                Ok(u32::from(self.exti.routes[((a - 0x58000408) / 4) as usize]))
+            }
             0x58024400..=0x580247ff => self.clock.read(u64::from(a - 0x58024400)),
             0x52004000..=0x52004fff => self.fmc.read(u64::from(a - 0x52004000)),
             0x52002000..=0x520021ff => self.memory.flash_read_reg(u64::from(a - 0x52002000)),
@@ -704,7 +740,8 @@ impl Seed {
         }
         if (0x58020000..0x58022c00).contains(&a) && w == 4 {
             let p = ((a - 0x58020000) / 0x400) as usize;
-            self.gpio[p].write(u64::from((a - 0x58020000) % 0x400), v)?;
+            let offset = u64::from((a - 0x58020000) % 0x400);
+            self.update_gpio(p, |gpio| gpio.write(offset, v))?;
             if p == 1 && self.profile == Board::Rev4 {
                 let high = self.gpio[1].read(0x10)? & (1 << 11) != 0;
                 self.codec.codec_control(high)?;
@@ -722,6 +759,10 @@ impl Seed {
             return Err("unsupported peripheral access width");
         }
         match a {
+            0x58000000..=0x580003ff => self.exti.write(a - 0x58000000, v)?,
+            0x58000408 | 0x5800040c | 0x58000410 | 0x58000414 => {
+                self.exti.routes[((a - 0x58000408) / 4) as usize] = v as u16;
+            }
             0x58024400..=0x580247ff => {
                 self.resets(a - 0x58024400, v);
                 self.clock.dwt(0, None, self.now)?;

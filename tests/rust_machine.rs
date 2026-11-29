@@ -301,6 +301,98 @@ fn i2c_carrier_reads_after_repeated_start_and_preserves_the_reload_boundary() {
 }
 
 #[test]
+fn gpio_exti_uses_the_selected_port_and_preserves_grouped_pending_lines() {
+    const EXTI: u32 = 0x58000000;
+    const IMR: u32 = EXTI + 0x80;
+    const PR: u32 = EXTI + 0x88;
+    const SYSCFG: u32 = 0x58000400;
+    const NVIC_PENDING: u32 = 0xe000e200;
+    const LINE0: u32 = 1;
+    const GROUP: u32 = (1 << 6) | (1 << 9);
+    let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
+    m.write32(0x580244f4, 1 << 1).unwrap(); // SYSCFGEN
+    m.write32(0x580244e0, 3).unwrap(); // GPIOA and GPIOB clocks.
+    for moder in [0x58020000, 0x58020400] {
+        let config = m.read32(moder).unwrap();
+        m.write32(moder, config & !3).unwrap(); // Digital input.
+    }
+    m.write32(SYSCFG + 8, 1).unwrap(); // PB0
+    m.write32(EXTI, LINE0).unwrap();
+    m.drive_pin(1, 0, true).unwrap();
+    assert_eq!(m.read32(PR).unwrap(), 0); // Masked edges do not set CPUPR.
+    m.write32(IMR, LINE0 | GROUP | (1 << 10)).unwrap();
+    m.drive_pin(0, 0, true).unwrap();
+    m.drive_pin(1, 0, false).unwrap();
+    assert_eq!(m.read32(PR).unwrap(), 0);
+    m.drive_pin(1, 0, true).unwrap();
+    m.step().unwrap();
+    assert_eq!(m.read32(PR).unwrap(), LINE0);
+    assert_eq!(m.read32(NVIC_PENDING).unwrap() & (1 << 6), 1 << 6);
+    m.write32(EXTI, 0).unwrap(); // Changing sensitivity clears the line.
+    assert_eq!(m.read32(PR).unwrap(), 0);
+    m.write32(0xe000e280, 1 << 6).unwrap();
+
+    m.write32(EXTI + 8, GROUP | (1 << 10)).unwrap();
+    assert_eq!(m.read32(EXTI + 8).unwrap(), 0);
+    m.step().unwrap();
+    assert_eq!(m.read32(PR).unwrap(), GROUP | (1 << 10));
+    assert_eq!(m.read32(NVIC_PENDING).unwrap(), 1 << 23);
+    assert_eq!(m.read32(NVIC_PENDING + 4).unwrap(), 1 << (40 - 32));
+    m.write32(PR, (1 << 6) | (1 << 10)).unwrap();
+    m.write32(0xe000e280, 1 << 23).unwrap();
+    m.write32(0xe000e284, 1 << (40 - 32)).unwrap();
+    m.step().unwrap();
+    assert_eq!(m.read32(PR).unwrap(), 1 << 9);
+    assert_eq!(m.read32(NVIC_PENDING).unwrap(), 1 << 23);
+    assert_eq!(m.read32(NVIC_PENDING + 4).unwrap(), 0);
+    m.write32(PR, 1 << 9).unwrap();
+    m.write32(0xe000e280, 1 << 23).unwrap();
+    m.step().unwrap();
+    assert_eq!(m.read32(NVIC_PENDING).unwrap(), 0);
+    m.write32(EXTI + 4, LINE0).unwrap();
+    m.drive_pin(1, 0, false).unwrap();
+    assert_eq!(m.read32(PR).unwrap(), LINE0);
+    m.write32(0x5802449c, 1 << 1).unwrap();
+    m.write32(0x5802449c, 0).unwrap();
+    assert_eq!(m.read32(SYSCFG + 8).unwrap(), 0);
+}
+
+#[test]
+fn a_scheduled_carrier_edge_wakes_wfe_without_pending_an_interrupt() {
+    use virtual_daisy::machine::Carrier;
+
+    struct Contact(bool);
+    impl Carrier for Contact {
+        fn pins(&mut self, _outputs: &[u16; 11], now: u64) -> [(u16, u16); 11] {
+            self.0 = now >= 1000;
+            let mut pins = [(0, 0); 11];
+            pins[0] = (1, u16::from(self.0));
+            pins
+        }
+        fn next_event(&self) -> Option<u64> {
+            (!self.0).then_some(1000)
+        }
+    }
+
+    let mut code = firmware();
+    // WFE; ldr r0, [pc, #12]; ldr r1, [pc, #12]; str r1, [r0]; b .
+    code[0x80..0x8a].copy_from_slice(&[0x20, 0xbf, 3, 0x48, 3, 0x49, 1, 0x60, 0xfe, 0xe7]);
+    let mut m = Machine::from_binary(Board::Rev5, &code).unwrap();
+    m.attach(Box::new(Contact(false)));
+    m.write32(0x580244e0, 1).unwrap();
+    let moder = m.read32(0x58020000).unwrap();
+    m.write32(0x58020000, moder & !3).unwrap();
+    m.write32(0x58000000, 1).unwrap(); // PA0 rising.
+    m.write32(0x58000084, 1).unwrap(); // Event only.
+    m.run_until(900, 1000).unwrap();
+    assert_eq!(m.read32(0x20000000).unwrap(), 0);
+    m.run_until(2000, 1000).unwrap();
+    assert_eq!(m.read32(0x20000000).unwrap(), 0x12345678);
+    assert_eq!(m.read32(0x58000088).unwrap(), 0);
+    assert_eq!(m.read32(0xe000e200).unwrap(), 0);
+}
+
+#[test]
 fn adc_results_preserve_fifo_order_and_signal_overrun_on_the_shared_irq() {
     use virtual_daisy::machine::{Carrier, Error};
 
