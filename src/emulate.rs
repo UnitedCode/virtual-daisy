@@ -1,5 +1,5 @@
 //! Standalone Rust runner. It has no Synthphone paths or startup expectations.
-use super::{fs, PathBuf, Result};
+use super::{fs, rtt::Rtt, PathBuf, Result};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{OsStr, OsString},
@@ -9,11 +9,11 @@ use std::{
 };
 use virtual_daisy::{
     board::Board,
-    machine::{InstructionPacing, Machine},
+    machine::{I2cRecorder, InstructionPacing, Machine},
 };
 
 fn help() -> &'static str {
-    "Usage: virtual-daisy demo --board rev5 --out results/demo\n       virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n         [--duration-ms 1000] [--max-steps 50000000] [--input audio.wav] [--resample-input] [--qspi flash.vdnor]\n         [--instruction-pacing modeled|one-cycle]\n\nRust only. No Renode or .NET installation is needed. Captures get a new subdirectory; earlier runs are preserved."
+    "Usage: virtual-daisy demo --board rev5 --out results/demo\n       virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n         [--duration-ms 1000] [--max-steps 50000000] [--input audio.wav] [--resample-input] [--qspi flash.vdnor]\n         [--instruction-pacing modeled|one-cycle] [--i2c-sink 1:0x3c] [--rtt]\n\nRust only. No Renode or .NET installation is needed. Captures get a new subdirectory; earlier runs are preserved."
 }
 pub(super) fn parse_pacing(value: &OsStr) -> Result<InstructionPacing> {
     match value.to_str() {
@@ -50,6 +50,8 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut input = None;
     let mut resample_input = false;
     let mut qspi = None;
+    let mut recorder = None;
+    let mut capture_rtt = false;
     let mut pacing = InstructionPacing::default();
     let mut i = 1;
     while i < args.len() {
@@ -57,6 +59,10 @@ pub fn run(args: &[OsString]) -> Result<()> {
         i += 1;
         if option == "--resample-input" {
             resample_input = true;
+            continue;
+        }
+        if option == "--rtt" {
+            capture_rtt = true;
             continue;
         }
         let value = args
@@ -76,6 +82,19 @@ pub fn run(args: &[OsString]) -> Result<()> {
             "--out" => out = Some(PathBuf::from(value)),
             "--input" => input = Some(PathBuf::from(value)),
             "--qspi" => qspi = Some(PathBuf::from(value)),
+            "--i2c-sink" => {
+                if recorder.is_some() {
+                    return Err("Specify one --i2c-sink endpoint".into());
+                }
+                let (bus, address) = value
+                    .to_str()
+                    .and_then(|value| value.split_once(':'))
+                    .ok_or("I2C sink requires BUS:ADDRESS_HEX, for example 1:0x3c")?;
+                recorder = Some(I2cRecorder::new(
+                    bus.parse()?,
+                    u8::from_str_radix(address.trim_start_matches("0x"), 16)?,
+                )?);
+            }
             "--instruction-pacing" => pacing = parse_pacing(value)?,
             "--duration-ms" => {
                 duration = value
@@ -103,6 +122,9 @@ pub fn run(args: &[OsString]) -> Result<()> {
     if demo && input.is_some() {
         return Err("demo checks memory only; use emulate for WAV input".into());
     }
+    if demo && (recorder.is_some() || capture_rtt) {
+        return Err("Use emulate to attach an I2C sink or capture RTT".into());
+    }
     if resample_input && input.is_none() {
         return Err("--resample-input requires --input audio.wav".into());
     }
@@ -117,6 +139,9 @@ pub fn run(args: &[OsString]) -> Result<()> {
         Machine::from_elf(board, &image)?
     };
     machine.set_instruction_pacing(pacing)?;
+    if let Some(ref recorder) = recorder {
+        machine.attach(Box::new(recorder.clone()));
+    }
     let flash_input = qspi.map(fs::read).transpose()?;
     if let Some(bytes) = &flash_input {
         machine.restore_nonvolatile_image(bytes)?;
@@ -135,13 +160,29 @@ pub fn run(args: &[OsString]) -> Result<()> {
     } else {
         None
     };
+    let directory = capture_directory(&out)?;
+    let mut rtt = if capture_rtt {
+        Some(
+            Rtt::open(&image, &directory.join("firmware.rtt"))?
+                .ok_or("RTT capture requires the firmware ELF's _SEGGER_RTT symbol")?,
+        )
+    } else {
+        None
+    };
     let mut audio = Vec::new();
     let mut serial = Vec::new();
     let mut failure = None;
     // Drain output throughout the run so long captures do not retain board FIFOs.
     for end in (1..=duration).map(|ms| ms * 1_000_000) {
-        if let Err(error) = machine.run_until(end, steps.saturating_sub(machine.steps())) {
-            failure = Some(error.to_string());
+        let advance = machine
+            .run_until(end, steps.saturating_sub(machine.steps()))
+            .map_err(|error| error.to_string());
+        let logged = rtt
+            .as_mut()
+            .map_or(Ok(()), |log| log.drain(&mut machine))
+            .map_err(|error| error.to_string());
+        if let Err(error) = advance.and(logged) {
+            failure = Some(error);
             break;
         }
         if machine.audio_capture_stats().mixed_sample_rates {
@@ -166,7 +207,6 @@ pub fn run(args: &[OsString]) -> Result<()> {
             failure = Some(format!("input is {input} Hz; firmware configured {:.6} Hz. Use --resample-input or provide input at the firmware rate",output.hz()));
         }
     }
-    let directory = capture_directory(&out)?;
     fs::write(
         directory.join(if demo { "firmware.bin" } else { "firmware.elf" }),
         &image,
@@ -176,9 +216,25 @@ pub fn run(args: &[OsString]) -> Result<()> {
         || "disabled".to_owned(),
         |r| format!("{}/{} ({:.6} Hz)", r.numerator, r.denominator, r.hz()),
     );
+    let mut writes = 0;
+    if let Some(recorder) = recorder {
+        let (bus, address) = recorder.endpoint();
+        let transactions = recorder.take_writes();
+        writes = transactions.len();
+        let mut trace = std::io::BufWriter::new(fs::File::create(directory.join("i2c.csv"))?);
+        writeln!(trace, "bus,address_hex,payload_hex")?;
+        for payload in transactions {
+            write!(trace, "{bus},{address:02x},")?;
+            for byte in payload {
+                write!(trace, "{byte:02x}")?;
+            }
+            writeln!(trace)?;
+        }
+        trace.flush()?;
+    }
     let report=format!("backend=rust\nboard={}\ncodec={}\nfirmware_sha256={hash}\nelapsed_ns={}\nscheduler_steps={}\nfinal_pc=0x{:08x}\ncfsr=0x{:08x}\nhfsr=0x{:08x}\naudio_frames={}\nsample_rate={rate_text}\nserial_bytes={}\nhardware_equivalence=UNVERIFIED\n",board.id(),board.codec(),machine.time_ns(),machine.steps(),machine.registers()[15],machine.read32(0xe000ed28)?,machine.read32(0xe000ed2c)?,audio.len(),serial.len());
     let report = format!(
-        "sdk_version={}\nstatus={}\naudio_boundary=serial\ninstruction_pacing={pacing}\ninput_mode={}\ninput_source_hz={}\nsystem_resets={}\nqueued_input_frames={}\naudio_frames_generated={}\nsai_underruns={}\nsai_overruns={}\nmixed_sample_rates={}\n{report}error={}\n",
+        "sdk_version={}\nstatus={}\naudio_boundary=serial\ninstruction_pacing={pacing}\nrtt_capture={capture_rtt}\ni2c_writes={writes}\ninput_mode={}\ninput_source_hz={}\nsystem_resets={}\nqueued_input_frames={}\naudio_frames_generated={}\nsai_underruns={}\nsai_overruns={}\nmixed_sample_rates={}\n{report}error={}\n",
         env!("CARGO_PKG_VERSION"),
         if failure.is_none() {
             "completed"

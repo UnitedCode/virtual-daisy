@@ -1308,3 +1308,13 @@ calibration passes take about 5.67 ms each with modeled conversion and
 deadline. The first startup byte completes at 84.286 ms, within 27 µs of
 the Renode capture. Use modeled timing to exercise ADC clock and sample time
 configuration.
+
+### Standalone Synthphone replay (v0.2.74)
+
+The same Rev5 ELF now runs through the stock Rust CLI with an explicit
+`--i2c-sink 1:0x3c` for the carrier display and `--rtt` to capture startup.
+With the sink attached, the firmware reports completed startup and records
+119 display writes in the 80 ms run. Its WAV is byte-identical to the SDK
+capture with the same input and one-cycle pacing. The Renode waveform still
+differs at the same frame indices. With the display address disconnected,
+firmware reports a display initialization panic and produces silent output.

@@ -75,15 +75,27 @@ results in preserve mode, or the latest result in overwrite mode. Both ADCs
 share IRQ18. The carrier is sampled at the end of the programmed sample time.
 Conversion completes after the nominal resolution-dependent ADC clocks.
 
-The [recording example](../examples/record_i2c.rs) shows the attachment pattern:
+For a firmware run that expects an I²C display, acknowledge its write address
+with a recording sink. Use your carrier's bus and seven-bit address.
+
+```sh
+virtual-daisy emulate --elf firmware.elf --board rev5 --out results/run \
+  --i2c-sink 1:0x3c --rtt
+```
+
+The sink saves each completed payload to `i2c.csv`. It implements write
+acknowledgement and recording. Use `--rtt` with an ELF that keeps the
+`_SEGGER_RTT` symbol to save raw channel-zero bytes in `firmware.rtt`.
+
+For API use, the [recording example](../examples/record_i2c.rs) shows how to
+attach the same sink:
 
 ```sh
 cargo run --release --locked --example record_i2c -- firmware.elf rev5 1 3c 100
 ```
 
-This explicitly acknowledges and records writes to one address. It is a recording
-sink, not an SSD1306 display model. Replace its callback with the behavior your
-project needs. For example, the separate Synthphone app owns its OLED and keypad.
+For a modeled screen and keypad, use a carrier such as the one in the
+separate Virtual Synthphone app.
 
 ## Replay Keyboard Keyboard
 

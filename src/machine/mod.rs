@@ -4,6 +4,7 @@
 //! displays and controls) belongs to the caller and attaches through `Carrier`.
 mod adc;
 mod exti;
+mod i2c_recorder;
 mod image;
 mod input;
 mod seed;
@@ -11,6 +12,7 @@ mod serial;
 mod timer;
 mod wire;
 use crate::{board::Board, clock::Rate};
+pub use i2c_recorder::I2cRecorder;
 pub use seed::{Carrier, Seed};
 use std::{cell::RefCell, fmt, rc::Rc};
 use zmu_cortex_m::{
