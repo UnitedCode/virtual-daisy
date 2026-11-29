@@ -1122,3 +1122,11 @@ Writing TCCF acknowledges its interrupt. Transmit FIFO flush keeps the
 frame already in the shifter, and receive flush keeps future wire arrivals.
 A 31,250 baud MMIO check verifies the frame timestamp and USART1 NVIC line.
 See [RM0433, USART_RQR and USART_ISR](https://www.st.com/resource/en/reference_manual/dm00314099-stm32h742-stm32h743-753-and-stm32h750-value-line-advanced-arm-based-32-bit-mcus-stmicroelectronics.pdf).
+
+### UART fractional frame pacing (v0.2.55)
+
+UART queues carry the fractional part of a frame deadline across consecutive
+bytes. A burst with a 2,656.25 ns frame period completes at 2,657, 5,313,
+7,969 and 10,625 ns. The tests check transmit, receive refills, and a transmit
+FIFO flush followed by a refill. The 31,250 baud MIDI deadline is still
+320,000 ns per frame at the tested clock and divisor.

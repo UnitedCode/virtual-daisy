@@ -1,4 +1,4 @@
-use crate::uart::Transmitter;
+use crate::uart::{FrameDeadline, FramePeriod, Transmitter};
 use std::collections::VecDeque;
 
 const TC: u32 = 1 << 6;
@@ -12,7 +12,7 @@ pub(super) struct Serial {
     tx: Transmitter,
     rx: VecDeque<u8>,
     incoming: VecDeque<(u64, u8)>,
-    tail: u64,
+    tail: FrameDeadline,
     last: u8,
 }
 impl Default for Serial {
@@ -24,7 +24,7 @@ impl Default for Serial {
             tx: Transmitter::new(1),
             rx: VecDeque::new(),
             incoming: VecDeque::new(),
-            tail: 0,
+            tail: FrameDeadline::default(),
             last: 0,
         }
     }
@@ -40,14 +40,14 @@ impl Serial {
         self.tail = tail;
         completed
     }
-    fn configuration(&mut self, hz: u64) -> Result<(), &'static str> {
+    fn divisor(&self) -> Result<u32, &'static str> {
         if self.regs[0] & ((1 << 12) | (1 << 28) | (1 << 10) | (1 << 15)) != 0
             || self.regs[1] & 0x3000 != 0
             || self.regs[11] != 0
         {
             return Err("USART1 supports 8N1, oversampling16 and prescaler1");
         }
-        self.tx.configure(hz, self.regs[3] & 65535)
+        Ok(self.regs[3] & 65535)
     }
     pub fn advance(&mut self, now: u64) {
         while self.incoming.front().is_some_and(|v| v.0 <= now) {
@@ -72,19 +72,20 @@ impl Serial {
         }
     }
     pub fn receive(&mut self, bytes: &[u8], now: u64, hz: u64) -> Result<(), &'static str> {
-        self.configuration(hz)?;
+        let period = FramePeriod::new(hz, self.divisor()?)?;
         if self.regs[0] & 5 != 5 {
             return Err("USART1 receiver is not enabled");
         }
-        let interval =
-            (10_000_000_000u128 * u128::from(self.regs[3] & 65535)).div_ceil(u128::from(hz)) as u64;
+        let mut deadline = if self.tail.ns > now {
+            self.tail
+        } else {
+            FrameDeadline::at(now)
+        };
+        period.end_after(deadline, bytes.len())?;
         for &byte in bytes {
-            self.tail = self
-                .tail
-                .max(now)
-                .checked_add(interval)
-                .ok_or("serial time overflow")?;
-            self.incoming.push_back((self.tail, byte));
+            deadline = period.end_after(deadline, 1)?;
+            self.incoming.push_back((deadline.ns, byte));
+            self.tail = deadline;
         }
         Ok(())
     }
@@ -135,7 +136,7 @@ impl Serial {
                 if self.regs[0] & 9 != 9 {
                     return Err("USART1 transmitter is not enabled");
                 }
-                self.configuration(hz)?;
+                self.tx.configure(hz, self.divisor()?)?;
                 self.tx.write(v as u8, now)?;
                 self.regs[7] &= !TC;
             }
@@ -186,5 +187,40 @@ impl Serial {
     }
     pub fn take(&mut self) -> Vec<(u64, u8)> {
         self.tx.take_completed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receive_carries_fraction_across_queued_slices() {
+        let mut serial = Serial::default();
+        let hz = 64_000_000;
+        serial.write(0xc, 17, 0, hz).unwrap();
+        serial.write(0, FIFOEN | 5, 0, hz).unwrap();
+        serial.receive(&[0x90, 60], 0, hz).unwrap();
+        serial.receive(&[100, 64], 1_000, hz).unwrap();
+        for (time, byte) in [(2_657, 0x90), (5_313, 60), (7_969, 100), (10_625, 64)] {
+            assert_eq!(serial.read(0x1c, time - 1).unwrap() & (1 << 5), 0);
+            assert_ne!(serial.read(0x1c, time).unwrap() & (1 << 5), 0);
+            assert_eq!(serial.read(0x24, time).unwrap(), byte);
+        }
+    }
+
+    #[test]
+    fn transmit_flush_retains_the_active_frames_fraction() {
+        let mut serial = Serial::default();
+        let hz = 64_000_000;
+        serial.write(0xc, 17, 0, hz).unwrap();
+        serial.write(0, FIFOEN | 9, 0, hz).unwrap();
+        for byte in 1..=3 {
+            serial.write(0x28, byte, 0, hz).unwrap();
+        }
+        serial.write(0x18, 1 << 4, 1_000, hz).unwrap();
+        serial.write(0x28, 4, 1_000, hz).unwrap();
+        serial.advance(5_313);
+        assert_eq!(serial.take(), vec![(2_657, 1), (5_313, 4)]);
     }
 }
