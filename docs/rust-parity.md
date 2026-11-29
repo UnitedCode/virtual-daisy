@@ -1295,3 +1295,16 @@ Renode scenario CSV and writes the same checkpoint file formats. In the
 startup byte completes at 111.374 ms in Rust and 84.260 ms in Renode, so the
 startup bytes fall in different checkpoint windows. The two later windows
 agree on scan counts, 125 and 100. This replay uses one-cycle pacing.
+
+### Renode ADC timing (v0.2.72)
+
+Renode completes the keyboard fixture's ADC conversion on the trigger write.
+The default Rust ADC schedules both sampling and conversion from RCC. The
+same firmware's 50 ms busy wait lasts 50 ms on both runners. The next eight
+calibration passes take about 5.67 ms each with modeled conversion and
+2.34 ms each in Renode.
+
+`keyboard-native --adc-timing immediate` uses the reference conversion
+deadline. The first startup byte completes at 84.286 ms, within 27 µs of
+the Renode capture. Use modeled timing to exercise ADC clock and sample time
+configuration.
