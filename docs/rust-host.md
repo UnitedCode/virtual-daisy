@@ -86,6 +86,8 @@ virtual-daisy emulate --elf firmware.elf --board rev5 --out results/run \
 The sink saves each completed payload to `i2c.csv`. It implements write
 acknowledgement and recording. Use `--rtt` with an ELF that keeps the
 `_SEGGER_RTT` symbol to save raw channel-zero bytes in `firmware.rtt`.
+Use `--expect-rtt "Startup done"` to capture RTT and fail the run if the
+firmware never logs that text. Failed checks keep their capture folder.
 
 For API use, the [recording example](../examples/record_i2c.rs) shows how to
 attach the same sink:
