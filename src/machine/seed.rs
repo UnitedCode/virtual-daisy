@@ -1556,8 +1556,12 @@ impl Bus for Device {
     }
     fn fetch16_at(&self, a: u32, cycles: u64) -> Result<(u16, bool), Fault> {
         let mut s = self.0.borrow_mut();
-        s.synchronize(cycles)
-            .map_err(|e| s.failure(a, 2, false, &e.to_string()))?;
+        // The scheduler already services the board before dispatch. Fetching
+        // another halfword in this cycle cannot advance peripheral time.
+        if cycles != s.cycles {
+            s.synchronize(cycles)
+                .map_err(|e| s.failure(a, 2, false, &e.to_string()))?;
+        }
         s.fetch(a).map(|v| (v, false))
     }
     fn memory_barrier(&self, kind: u32) -> Result<(), Fault> {
