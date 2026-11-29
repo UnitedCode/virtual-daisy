@@ -185,6 +185,20 @@ Firmware can acknowledge the transmit-complete interrupt with `ICR.TCCF`.
 `RQR.TXFRQ` discards queued transmit bytes and lets the frame already on
 the wire finish.
 
+Use `emulate --serial-in actions.csv` to replay the UART rows from a Renode
+scenario. Each row is `step,uart,usart1,byte`. A step is 10 virtual ms,
+the byte is decimal, and rows sharing a step transmit in file order.
+
+```csv
+4,uart,usart1,145
+4,uart,usart1,57
+4,uart,usart1,127
+```
+
+This sends a Note On starting at 40 ms. Let the firmware enable USART1 before
+the first action. The Rust host sends bytes at the firmware's configured baud.
+The legacy Renode scenario dispatches bytes directly to its receiver.
+
 ## Run boundaries and errors
 
 `run_until` takes an absolute time and a finite scheduler-step budget. Waits stop

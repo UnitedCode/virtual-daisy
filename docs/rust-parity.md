@@ -1318,3 +1318,12 @@ With the sink attached, the firmware reports completed startup and records
 capture with the same input and one-cycle pacing. The Renode waveform still
 differs at the same frame indices. With the display address disconnected,
 firmware reports a display initialization panic and produces silent output.
+
+### Synthphone UART replay (v0.2.75)
+
+The Rust CLI accepts the legacy UART-only CSV. A 120 ms Rev5 run sends the
+same Note On and Note Off to the unchanged firmware on both hosts. Both have
+silent output before and after the note, sustained stereo output while held,
+and zero FIFO errors. The first nonzero Rust sample occurs 46 serial frames
+later. At the configured MIDI baud rate, the three incoming bytes take 960 µs
+on the Rust wire. Renode dispatches all three at the requested scenario step.
