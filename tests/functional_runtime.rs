@@ -234,6 +234,24 @@ fn functional_reset_preserves_dtcm_and_reenters_the_actual_reset_vector() {
     assert_eq!(machine.read32(0x20000000).unwrap(), 3);
 }
 #[test]
+fn functional_clock_setup_can_write_flash_latency() {
+    const FLASH_ACR: u32 = 0x52002000;
+    let mut code = program();
+    // Write the same wait-state register used by STM32 clock setup.
+    code[0x90..0x94].copy_from_slice(&FLASH_ACR.to_le_bytes());
+    code[0x94..0x98].copy_from_slice(&0x24u32.to_le_bytes());
+    let image = elf(&code);
+    let mut timed = Machine::from_elf(Board::Rev7, &image).unwrap();
+    let mut functional = Machine::from_elf_functional(Board::Rev7, &image).unwrap();
+    for machine in [&mut timed, &mut functional] {
+        machine.run_until(10000, 5000).unwrap();
+        assert_eq!(machine.read32(FLASH_ACR).unwrap(), 0x24);
+    }
+    assert!(functional.write32(FLASH_ACR + 4, 0x45670123).is_err());
+    assert!(functional.write32(0x08000080, 0).is_err());
+}
+
+#[test]
 fn functional_timer_and_gpio_use_the_same_existing_peripheral_models() {
     let mut machine = Machine::from_elf_functional(Board::Rev5, &elf(&program())).unwrap();
     machine.write32(0x580244e8, 1).unwrap();

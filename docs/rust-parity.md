@@ -1235,3 +1235,11 @@ Receive IDLE asserts after one frame time without a new start. The test
 interrupts a short gap with another byte and then checks the full gap,
 IDLECF acknowledgment and rearming after new reception.
 [RM0433, USART FIFO thresholds and IDLE](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)
+
+### Flash wait-state setup in the functional runtime (v0.2.66)
+
+An unchanged clock setup can write and read back FLASH_ACR in functional mode.
+An ARM fixture executes that write in both runtimes. Flash contents stay
+immutable in functional mode, and the key and programming registers retain
+their timed-runtime requirement.
+[RM0433, FLASH_ACR](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)

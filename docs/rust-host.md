@@ -188,8 +188,9 @@ peripheral deadlines rather than on every ordinary instruction.
 Use this mode for responsive virtual instruments. It is not a substitute for
 the default timed runtime's memory-bus, flash/cache, MPU or DMA checks. Flash
 programming and DMA requests are rejected; instruction/exception bus delays are
-omitted. Audio FIFO batches, codec routing, GPIO contacts, interrupt semantics,
-finite step budgets and keyed reset remain real firmware behavior. Functional
+omitted. Firmware can still configure and read back the flash wait-state
+register during RCC setup. Audio FIFO batches, codec routing, GPIO contacts,
+interrupt semantics, finite step budgets and keyed reset remain available. Functional
 reset retains DTCM and time. `from_elf` retains its existing detailed behavior.
 
 The separate Virtual AnsaLoop consumer compares this mode with the timed runtime
