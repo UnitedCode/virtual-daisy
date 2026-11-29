@@ -25,7 +25,7 @@ development. Pin the Git revision or a release tag in shared projects:
 
 ```toml
 [dependencies]
-virtual-daisy = { git = "https://github.com/UnitedCode/virtual-daisy", tag = "v0.2.53" }
+virtual-daisy = { git = "https://github.com/UnitedCode/virtual-daisy", tag = "v0.2.54" }
 ```
 
 `rust-host` is enabled by default. Projects using only the peripheral models or
@@ -107,6 +107,11 @@ measured physical startup latency.
 `receive_serial` requires configured USART1 RX. Bytes arrive at the programmed
 baud rate, including FIFO limits and overrun. TX observations are timestamped at
 completion of the full 8N1 frame, rather than at the TDR write.
+
+Firmware can acknowledge the transmit-complete interrupt with `ICR.TCCF`.
+`RQR.RXFRQ` discards received bytes waiting in the FIFO. In FIFO mode,
+`RQR.TXFRQ` discards queued transmit bytes and lets the frame already on
+the wire finish.
 
 ## Run boundaries and errors
 

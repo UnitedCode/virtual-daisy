@@ -1114,3 +1114,11 @@ queued samples in order and discards conversions during a pending overrun.
 Overwrite mode keeps the newest result. Both ADCs can raise IRQ18.
 The MMIO test feeds fixed carrier voltages and checks the result sequence,
 overrun recovery, and RCC reset. See [RM0433, ADC regular conversion and overrun](https://www.st.com/resource/en/reference_manual/dm00314099-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32-bit-mcus-stmicroelectronics.pdf).
+
+### USART completion and FIFO flush (v0.2.54)
+
+USART1 retains a cleared TC flag until the last new frame finishes.
+Writing TCCF acknowledges its interrupt. Transmit FIFO flush keeps the
+frame already in the shifter, and receive flush keeps future wire arrivals.
+A 31,250 baud MMIO check verifies the frame timestamp and USART1 NVIC line.
+See [RM0433, USART_RQR and USART_ISR](https://www.st.com/resource/en/reference_manual/dm00314099-stm32h742-stm32h743-753-and-stm32h750-value-line-advanced-arm-based-32-bit-mcus-stmicroelectronics.pdf).

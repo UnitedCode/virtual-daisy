@@ -33,6 +33,20 @@ impl Transmitter {
         self.advance(now);
         self.pending.is_empty()
     }
+    #[cfg(feature = "rust-host")]
+    pub(crate) fn fifo_empty(&self) -> bool {
+        self.pending.len() <= 1
+    }
+    #[cfg(feature = "rust-host")]
+    pub(crate) fn flush_fifo(&mut self) {
+        // The first scheduled frame has already moved into the shifter.
+        self.pending.truncate(1);
+    }
+    #[cfg(feature = "rust-host")]
+    pub(crate) fn set_capacity(&mut self, capacity: usize) {
+        self.pending.clear();
+        self.capacity = capacity;
+    }
     pub fn write(&mut self, byte: u8, now: u64) -> Result<(), &'static str> {
         if self.frame_ns == 0 {
             return Err("UART clock not configured");
