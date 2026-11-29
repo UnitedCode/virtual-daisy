@@ -197,7 +197,8 @@ the byte is decimal, and rows sharing a step transmit in file order.
 
 This sends a Note On starting at 40 ms. Let the firmware enable USART1 before
 the first action. The Rust host sends bytes at the firmware's configured baud.
-The legacy Renode scenario dispatches bytes directly to its receiver.
+For legacy Renode timing, add `--serial-in-timing immediate`. That queues the
+bytes directly at the requested scenario step, with no wire delay or overrun.
 
 ## Run boundaries and errors
 

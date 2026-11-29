@@ -1327,3 +1327,11 @@ silent output before and after the note, sustained stereo output while held,
 and zero FIFO errors. The first nonzero Rust sample occurs 46 serial frames
 later. At the configured MIDI baud rate, the three incoming bytes take 960 µs
 on the Rust wire. Renode dispatches all three at the requested scenario step.
+
+### Immediate UART arrival (v0.2.76)
+
+`--serial-in-timing immediate` queues the same kind of receive burst as the
+Renode scenario. In the Rev5 note replay, it brings the first nonzero sample
+from 46 frames late to two frames early. Across the 120 ms capture, unshifted
+RMS error falls from 0.132133 to 0.008877. Wire timing remains the default
+for checking baud rate, FIFO occupancy and overrun.
