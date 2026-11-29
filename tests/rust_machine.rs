@@ -158,6 +158,76 @@ fn rcc_enable_aliases_share_clock_gates_and_reset_values() {
 }
 
 #[test]
+fn i2c_reload_keeps_a_single_carrier_write_and_busy_until_stop() {
+    use std::{cell::RefCell, rc::Rc};
+    use virtual_daisy::machine::{Carrier, Error};
+
+    type Write = (u8, u8, Vec<u8>);
+    struct Display(Rc<RefCell<Vec<Write>>>);
+    impl Carrier for Display {
+        fn i2c_write(&mut self, bus: u8, address: u8, bytes: &[u8]) -> Result<(), Error> {
+            self.0.borrow_mut().push((bus, address, bytes.to_vec()));
+            Ok(())
+        }
+    }
+
+    const BASE: u32 = 0x40005400;
+    const CR2: u32 = BASE + 4;
+    const ISR: u32 = BASE + 0x18;
+    const ICR: u32 = BASE + 0x1c;
+    const TXDR: u32 = BASE + 0x28;
+    const TXIS: u32 = 1 << 1;
+    const STOPF: u32 = 1 << 5;
+    const TC: u32 = 1 << 6;
+    const TCR: u32 = 1 << 7;
+    const BUSY: u32 = 1 << 15;
+    const START: u32 = 1 << 13;
+    const STOP: u32 = 1 << 14;
+    const RELOAD: u32 = 1 << 24;
+    const AUTOEND: u32 = 1 << 25;
+    const FLAGS: u32 = TXIS | STOPF | TC | TCR | BUSY;
+
+    let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    m.attach(Box::new(Display(writes.clone())));
+    m.write32(0x580244e8, 1 << 21).unwrap();
+    assert_eq!(m.read32(ISR).unwrap(), 1);
+    m.write32(BASE, 1).unwrap();
+
+    let payload: Vec<u8> = (0..=255).cycle().take(300).collect();
+    m.write32(CR2, (0x3c << 1) | START | (255 << 16) | RELOAD | AUTOEND)
+        .unwrap();
+    for &byte in &payload[..255] {
+        assert_eq!(m.read32(ISR).unwrap() & FLAGS, BUSY | TXIS);
+        m.write32(TXDR, u32::from(byte)).unwrap();
+    }
+    assert!(writes.borrow().is_empty());
+    assert_eq!(m.read32(ISR).unwrap() & FLAGS, BUSY | TCR);
+    m.write32(CR2, 0).unwrap();
+    assert_eq!(m.read32(ISR).unwrap() & FLAGS, BUSY | TCR);
+    m.write32(CR2, 45 << 16).unwrap();
+    for &byte in &payload[255..] {
+        assert_eq!(m.read32(ISR).unwrap() & FLAGS, BUSY | TXIS);
+        m.write32(TXDR, u32::from(byte)).unwrap();
+    }
+    assert_eq!(*writes.borrow(), vec![(1, 0x3c, payload)]);
+    assert_eq!(m.read32(ISR).unwrap() & FLAGS, BUSY | TC);
+    m.write32(ICR, TC | BUSY).unwrap();
+    assert_eq!(m.read32(ISR).unwrap() & FLAGS, BUSY | TC);
+    m.write32(CR2, STOP).unwrap();
+    assert_eq!(m.read32(ISR).unwrap() & FLAGS, STOPF);
+    assert_eq!(writes.borrow().len(), 1);
+
+    m.write32(CR2, (0x3d << 1) | START | (1 << 16) | AUTOEND)
+        .unwrap();
+    assert_eq!(m.read32(ISR).unwrap() & FLAGS, BUSY | TXIS | STOPF);
+    m.write32(ICR, STOPF).unwrap();
+    m.write32(TXDR, 0xaa).unwrap();
+    assert_eq!(m.read32(ISR).unwrap() & FLAGS, STOPF);
+    assert_eq!(writes.borrow()[1], (1, 0x3d, vec![0xaa]));
+}
+
+#[test]
 fn serial_frames_are_baud_paced_and_rx_overrun_does_not_invent_bytes() {
     let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
     m.write32(0x580244f0, 1 << 4).unwrap();
