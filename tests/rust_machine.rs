@@ -228,6 +228,83 @@ fn i2c_reload_keeps_a_single_carrier_write_and_busy_until_stop() {
 }
 
 #[test]
+fn adc_results_preserve_fifo_order_and_signal_overrun_on_the_shared_irq() {
+    use virtual_daisy::machine::{Carrier, Error};
+
+    struct Input;
+    impl Carrier for Input {
+        fn adc_input(
+            &mut self,
+            _adc: u8,
+            channel: u8,
+            _outputs: &[u16; 11],
+            _now: u64,
+        ) -> Result<u32, Error> {
+            Ok(u32::from(channel) * 110_000)
+        }
+    }
+
+    const ADC1: u32 = 0x40022000;
+    const ADC2: u32 = ADC1 + 0x100;
+    const EOC: u32 = 1 << 2;
+    const EOS: u32 = 1 << 3;
+    const OVR: u32 = 1 << 4;
+    const IRQ: u32 = 1 << 18;
+    const POWER: u32 = 1 << 28;
+    fn convert(m: &mut Machine, base: u32, channel: u32) {
+        m.write32(base + 0x30, channel << 6).unwrap();
+        m.write32(base + 8, POWER | 1 | (1 << 2)).unwrap();
+    }
+    let expected = |channel: u32| channel * 65535 / 30;
+    let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
+    m.attach(Box::new(Input));
+    m.write32(0x580244d8, 1 << 5).unwrap();
+    for base in [ADC1, ADC2] {
+        m.write32(base + 8, POWER).unwrap();
+        m.write32(base + 8, POWER | 1).unwrap();
+        m.write32(base + 4, OVR).unwrap();
+    }
+
+    for channel in 1..=9 {
+        convert(&mut m, ADC1, channel);
+    }
+    m.step().unwrap();
+    assert_eq!(m.read32(0xe000e200).unwrap() & IRQ, IRQ);
+    assert_eq!(m.read32(ADC1).unwrap() & (EOC | EOS | OVR), EOC | EOS | OVR);
+    assert_eq!(m.read32(ADC1 + 0x40).unwrap(), expected(1));
+    assert_eq!(m.read32(ADC1).unwrap() & (EOC | EOS | OVR), EOS | OVR);
+    convert(&mut m, ADC1, 10); // Preserve mode discards until software acknowledges OVR.
+    m.write32(ADC1, OVR).unwrap();
+    m.step().unwrap();
+    m.write32(0xe000e280, IRQ).unwrap();
+    m.step().unwrap();
+    assert_eq!(m.read32(0xe000e200).unwrap() & IRQ, 0);
+    convert(&mut m, ADC1, 11);
+    for channel in (2..=8).chain([11]) {
+        assert_eq!(m.read32(ADC1 + 0x40).unwrap(), expected(channel));
+    }
+    assert_eq!(m.read32(ADC1).unwrap() & (EOC | EOS | OVR), EOS);
+
+    m.write32(ADC2 + 0xc, 1 << 12).unwrap(); // OVRMOD, overwrite unread data.
+    convert(&mut m, ADC2, 12);
+    convert(&mut m, ADC2, 13);
+    m.step().unwrap();
+    assert_eq!(m.read32(0xe000e200).unwrap() & IRQ, IRQ);
+    assert_eq!(m.read32(ADC2 + 0x40).unwrap(), expected(13));
+    assert_eq!(m.read32(ADC2).unwrap() & (EOC | EOS | OVR), EOS | OVR);
+    convert(&mut m, ADC2, 14);
+    assert_eq!(m.read32(ADC2 + 0x40).unwrap(), expected(14));
+
+    convert(&mut m, ADC1, 15);
+    m.write32(0x58024480, 1 << 5).unwrap();
+    m.write32(0x58024480, 0).unwrap();
+    for base in [ADC1, ADC2] {
+        assert_eq!(m.read32(base).unwrap(), 0);
+        assert_eq!(m.read32(base + 0x40).unwrap(), 0);
+    }
+}
+
+#[test]
 fn serial_frames_are_baud_paced_and_rx_overrun_does_not_invent_bytes() {
     let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
     m.write32(0x580244f0, 1 << 4).unwrap();

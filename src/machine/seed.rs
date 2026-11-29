@@ -1,6 +1,10 @@
 use super::{serial::Serial, timer::Timer, wire::I2c, AudioCaptureStats, Error};
 use crate::{board::Board, clock::Rate, memory::SystemMemory, Peripheral};
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, VecDeque},
+    rc::Rc,
+};
 use zmu_cortex_m::{bus::Bus, core::fault::Fault};
 
 /// External devices attached to a Seed. Default methods leave them disconnected.
@@ -62,6 +66,7 @@ pub struct Seed {
     timer: Timer,
     i2c: [I2c; 2],
     adc: BTreeMap<u32, u32>,
+    adc_results: [VecDeque<u32>; 2],
     pub(super) carrier: Option<Box<dyn Carrier>>,
     carrier_masks: [u16; 11],
     pub(super) now: u64,
@@ -133,6 +138,7 @@ impl Seed {
             timer: Timer::default(),
             i2c: core::array::from_fn(|_| I2c::default()),
             adc: BTreeMap::new(),
+            adc_results: Default::default(),
             carrier: None,
             carrier_masks: [0; 11],
             now: 0,
@@ -232,6 +238,7 @@ impl Seed {
         self.timer = Timer::default();
         self.i2c = core::array::from_fn(|_| I2c::default());
         self.adc.clear();
+        self.adc_results = Default::default();
         self.mux = [0; 16];
         self.beats = [None; 8];
         self.disables = [None; 8];
@@ -309,6 +316,7 @@ impl Seed {
         }
         if offset == 0x80 && value & (1 << 5) != 0 {
             self.adc.clear();
+            self.adc_results = Default::default();
         }
         if offset == 0x90 {
             if value & 1 != 0 {
@@ -430,7 +438,7 @@ impl Seed {
             .max(1);
         Ok(cycles.min(u128::from(u32::MAX)) as u32)
     }
-    pub(super) fn interrupts(&mut self) -> [(usize, bool); 14] {
+    pub(super) fn interrupts(&mut self) -> [(usize, bool); 15] {
         let dma = self.peripherals[&0x40020000].1.dma_interrupts();
         let other = [
             (4, self.memory.flash_irq()),
@@ -443,6 +451,16 @@ impl Seed {
             (92, self.peripherals[&0x52005000].1.qspi_interrupt()),
             (37, self.serial.irq(self.now)),
             (28, self.timer.irq()),
+            (
+                18,
+                self.active(0x40022000)
+                    && [0, 0x100].into_iter().any(|base| {
+                        self.adc.get(&base).copied().unwrap_or(0)
+                            & self.adc.get(&(base + 4)).copied().unwrap_or(0)
+                            & 0x7ff
+                            != 0
+                    }),
+            ),
         ];
         std::array::from_fn(|i| {
             if i < 8 {
@@ -1076,7 +1094,7 @@ impl Seed {
             self.memory.write_dma(a, 4, v)
         }
     }
-    fn adc_read(&self, o: u32) -> Result<u32, &'static str> {
+    fn adc_register(&self, o: u32) -> Result<u32, &'static str> {
         if !o.is_multiple_of(4) || o > 0x308 || (0x200..0x300).contains(&o) {
             return Err("unsupported ADC register");
         }
@@ -1086,8 +1104,42 @@ impl Seed {
             Ok(self.adc.get(&o).copied().unwrap_or(0))
         }
     }
+    fn adc_read(&mut self, o: u32) -> Result<u32, &'static str> {
+        let last = self.adc_register(o)?;
+        if matches!(o, 0x40 | 0x140) {
+            let base = o - 0x40;
+            *self.adc.entry(base).or_default() &= !(1 << 2);
+            if let Some(value) = self.adc_results[(base / 0x100) as usize].pop_front() {
+                self.adc.insert(o, value);
+                return Ok(value);
+            }
+        }
+        Ok(last)
+    }
+    fn adc_store_result(&mut self, base: u32, value: u32, overwrite: bool) {
+        const EOC: u32 = 1 << 2;
+        const EOS: u32 = 1 << 3;
+        const OVR: u32 = 1 << 4;
+        let status = self.adc.entry(base).or_default();
+        let results = &mut self.adc_results[(base / 0x100) as usize];
+        *status |= EOS;
+        if overwrite {
+            if !results.is_empty() {
+                *status |= OVR;
+                results.clear();
+            }
+        } else if results.len() == 8 || *status & OVR != 0 {
+            *status |= OVR;
+            return;
+        }
+        results.push_back(value);
+        *status |= EOC;
+    }
     fn adc_write(&mut self, o: u32, mut v: u32) -> Result<(), &'static str> {
-        self.adc_read(o)?;
+        self.adc_register(o)?;
+        if matches!(o, 0x40 | 0x140) {
+            return Err("ADC regular data register is read-only");
+        }
         let base = o & !0xff;
         if o.is_multiple_of(0x100) {
             let status = self.adc.entry(o).or_default();
@@ -1138,11 +1190,8 @@ impl Seed {
                     4 => 8,
                     _ => return Err("unsupported ADC resolution"),
                 };
-                self.adc.insert(
-                    base + 0x40,
-                    ((u64::from(microvolts) * ((1u64 << bits) - 1)) / 3_300_000) as u32,
-                );
-                *self.adc.entry(base).or_default() |= 12;
+                let value = ((u64::from(microvolts) * ((1u64 << bits) - 1)) / 3_300_000) as u32;
+                self.adc_store_result(base, value, cfg & (1 << 12) != 0);
                 v &= !4;
             }
         }
