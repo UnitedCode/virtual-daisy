@@ -45,13 +45,16 @@ Only override the methods your carrier uses:
 | Method | Contract |
 | --- | --- |
 | `pins` | GPIO ports A–K: `(driven_mask, high_levels)` for each port. Cleared mask bits release contacts previously owned by this carrier. |
+| `i2c_ack` | Accept or reject a seven-bit address on START or repeated START. Override to support address scans or direction-specific devices. |
 | `i2c_write` | Completed master writes; bus numbers 1/2 and seven-bit address. Model the addressed device or return an error. |
 | `i2c_read` | Fill the supplied byte slice for a master read on bus 1/2, or return an error. Each read segment requests up to 255 bytes. |
 | `adc_input` | Single-ended input in microvolts, 0–3,300,000; includes current GPIO outputs and virtual time. |
 | `next_event` | Absolute time of the next input change, so sleeping firmware can wake at that boundary. |
 
-Defaults leave GPIO disconnected, ADC at zero and I²C devices absent. Rev5's
-WM8731 on I²C2/address `0x1a` belongs to the Seed, not your carrier.
+Without a carrier, GPIO is disconnected, ADC inputs read zero, and unpopulated
+I²C addresses return NACK. Rev5's WM8731 on I²C2/address `0x1a` belongs to the
+Seed. Existing carriers can leave `i2c_ack` at its default and handle accepted
+addresses in their read and write callbacks.
 
 Firmware can route digital GPIO inputs to EXTI lines 0–15 through SYSCFG.
 Rising and falling edges from `pins` or `Machine::drive_pin` can raise an IRQ

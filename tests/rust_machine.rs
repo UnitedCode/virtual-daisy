@@ -301,6 +301,77 @@ fn i2c_carrier_reads_after_repeated_start_and_preserves_the_reload_boundary() {
 }
 
 #[test]
+fn i2c_address_nack_stops_the_bus_and_signals_the_event_irq() {
+    use virtual_daisy::machine::{Carrier, Error};
+
+    struct Device;
+    impl Carrier for Device {
+        fn i2c_ack(&mut self, bus: u8, address: u8, read: bool) -> bool {
+            bus == 1 && address == 0x3c && !read
+        }
+        fn i2c_write(&mut self, bus: u8, address: u8, bytes: &[u8]) -> Result<(), Error> {
+            assert_eq!((bus, address, bytes), (1, 0x3c, [0xae].as_slice()));
+            Ok(())
+        }
+    }
+
+    const I2C1: u32 = 0x40005400;
+    const I2C2: u32 = 0x40005800;
+    const START: u32 = 1 << 13;
+    const ISR: u32 = 0x18;
+    const ICR: u32 = 0x1c;
+    const NACK: u32 = 1 << 4;
+    const STOP: u32 = 1 << 5;
+    const BUSY: u32 = 1 << 15;
+    const TXIS: u32 = 1 << 1;
+    const TC: u32 = 1 << 6;
+    const I2C1_IRQ: u32 = 1 << 31;
+    const I2C2_IRQ: u32 = 1 << (33 - 32);
+    let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
+    m.attach(Box::new(Device));
+    m.write32(0x580244e8, (1 << 21) | (1 << 22)).unwrap();
+    m.write32(I2C1, 1 | NACK).unwrap(); // Enable peripheral and NACK IRQ only.
+    m.write32(I2C2, 1 | STOP).unwrap(); // Enable peripheral and STOP IRQ only.
+    m.write32(I2C1 + 4, START | (1 << 16) | (0x3c << 1))
+        .unwrap();
+    assert_eq!(m.read32(I2C1 + ISR).unwrap() & (BUSY | TXIS), BUSY | TXIS);
+    m.write32(I2C1 + 0x28, 0xae).unwrap();
+    assert_eq!(m.read32(I2C1 + ISR).unwrap() & (BUSY | TC), BUSY | TC);
+
+    // The device rejects a repeated START in read direction.
+    m.write32(I2C1 + 4, START | (1 << 16) | (1 << 10) | (0x3c << 1))
+        .unwrap();
+    let status = m.read32(I2C1 + ISR).unwrap();
+    assert_eq!(
+        status & (NACK | STOP | BUSY | TC | TXIS | (1 << 2)),
+        NACK | STOP
+    );
+    m.write32(I2C2 + 4, START | (0x3c << 1)).unwrap(); // Unpopulated bus.
+    assert_eq!(
+        m.read32(I2C2 + ISR).unwrap() & (NACK | STOP | BUSY),
+        NACK | STOP
+    );
+    m.step().unwrap();
+    assert_eq!(m.read32(0xe000e200).unwrap(), I2C1_IRQ);
+    assert_eq!(m.read32(0xe000e204).unwrap(), I2C2_IRQ);
+
+    // Acknowledging the enabled source drops each IRQ while the other flag stays set.
+    m.write32(I2C1 + ICR, NACK).unwrap();
+    m.write32(I2C2 + ICR, STOP).unwrap();
+    m.write32(0xe000e280, I2C1_IRQ).unwrap();
+    m.write32(0xe000e284, I2C2_IRQ).unwrap();
+    m.step().unwrap();
+    assert_eq!(m.read32(0xe000e200).unwrap(), 0);
+    assert_eq!(m.read32(0xe000e204).unwrap(), 0);
+    assert_eq!(m.read32(I2C1 + ISR).unwrap() & (NACK | STOP), STOP);
+    assert_eq!(m.read32(I2C2 + ISR).unwrap() & (NACK | STOP), NACK);
+    m.write32(I2C1 + ICR, STOP).unwrap();
+    m.write32(I2C1 + 4, START | (1 << 25) | (0x3c << 1))
+        .unwrap();
+    assert_eq!(m.read32(I2C1 + ISR).unwrap() & (NACK | STOP | BUSY), STOP);
+}
+
+#[test]
 fn gpio_exti_uses_the_selected_port_and_preserves_grouped_pending_lines() {
     const EXTI: u32 = 0x58000000;
     const IMR: u32 = EXTI + 0x80;
