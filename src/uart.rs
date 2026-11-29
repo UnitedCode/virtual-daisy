@@ -116,8 +116,8 @@ impl Transmitter {
         self.pending.is_empty()
     }
     #[cfg(feature = "rust-host")]
-    pub(crate) fn fifo_empty(&self) -> bool {
-        self.pending.len() <= 1
+    pub(crate) fn fifo_len(&self) -> usize {
+        self.pending.len().saturating_sub(1) // The first byte is in the shifter.
     }
     #[cfg(feature = "rust-host")]
     pub(crate) fn flush_fifo(&mut self) {

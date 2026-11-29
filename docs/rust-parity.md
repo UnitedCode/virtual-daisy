@@ -13,6 +13,11 @@ The Rust host boots the production Synthphone ELF on all three board profiles.
 Seventeen ARM tests pass with saved Renode probe data. Independent QEMU fixtures
 check CPU behavior including [interrupt masks and supervisor calls](#interrupt-masks-and-supervisor-calls-v0242).
 
+Firmware can also use GPIO edge interrupts and WFE events, TIM2 compare
+interrupts, ADC regular scans, I²C address probing and event interrupts, and
+USART1 FIFO thresholds and receive-idle detection. The
+[scope table](#supported-scope-and-remaining-limits) lists supported modes.
+
 **Stereo loopback** matches sample for sample across the shared frames. The
 80 ms captures use the same asymmetric stereo input and both DMA streams, with
 zero CPU and FIFO errors on each board.
@@ -1217,3 +1222,16 @@ flag at overflow. A frozen-output compare wakes an ARM guest from WFI at the
 capture inputs, compare preloading and other counter modes remain outside
 this timer model.
 [RM0433, TIM2 status and event generation](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)
+
+### USART1 FIFO thresholds and receive idle (v0.2.65)
+
+The FIFO threshold flags track RX bytes and free TX slots. RXFTIE and TXFTIE
+independently drive the USART1 interrupt. The test crosses a half-empty TX
+threshold and a quarter-full RX threshold, drains RX back below its threshold,
+then verifies that TXFIFO can become empty while its last frame is still
+shifting.
+
+Receive IDLE asserts after one frame time without a new start. The test
+interrupts a short gap with another byte and then checks the full gap,
+IDLECF acknowledgment and rearming after new reception.
+[RM0433, USART FIFO thresholds and IDLE](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)

@@ -4,18 +4,32 @@ use crate::{
 };
 use std::collections::VecDeque;
 
+const IDLE: u32 = 1 << 4;
 const TC: u32 = 1 << 6;
 const TXFE: u32 = 1 << 23;
 const RXFF: u32 = 1 << 24;
+const RXFT: u32 = 1 << 26;
+const TXFT: u32 = 1 << 27;
+const TXFTIE: u32 = 1 << 23;
+const RXFTIE: u32 = 1 << 28;
 const FIFOEN: u32 = 1 << 29;
 const FIFO_CAPACITY: usize = 16;
+
+struct Incoming {
+    start: u64,
+    end: u64,
+    idle: Option<u64>,
+    byte: u8,
+}
 
 pub(super) struct Serial {
     regs: [u32; 12],
     tx: Transmitter,
     rx: VecDeque<u8>,
-    incoming: VecDeque<(u64, u8)>,
+    incoming: VecDeque<Incoming>,
     tail: FrameDeadline,
+    idle_armed: bool,
+    idle_at: Option<u64>,
     last: u8,
 }
 impl Default for Serial {
@@ -28,6 +42,8 @@ impl Default for Serial {
             rx: VecDeque::new(),
             incoming: VecDeque::new(),
             tail: FrameDeadline::default(),
+            idle_armed: false,
+            idle_at: None,
             last: 0,
         }
     }
@@ -64,8 +80,10 @@ impl Serial {
         FramePeriod::from_half_bits(rate, clocks_per_bit, 18 + [2, 1, 4, 3][stop])
     }
     pub fn advance(&mut self, now: u64) {
-        while self.incoming.front().is_some_and(|v| v.0 <= now) {
-            let (_, byte) = self.incoming.pop_front().unwrap();
+        while self.incoming.front().is_some_and(|v| v.end <= now) {
+            let frame = self.incoming.pop_front().unwrap();
+            self.advance_idle(frame.start);
+            self.idle_at = None;
             if self.regs[0] & 5 != 5 {
                 continue;
             }
@@ -77,12 +95,34 @@ impl Serial {
             if self.rx.len() >= capacity {
                 self.regs[7] |= 1 << 3;
             } else {
-                self.rx.push_back(byte);
+                self.rx.push_back(frame.byte);
+                self.idle_armed = true;
             }
+            if self.idle_armed {
+                self.idle_at = frame.idle;
+            }
+        }
+        if let Some(start) = self
+            .incoming
+            .front()
+            .map(|frame| frame.start)
+            .filter(|t| *t <= now)
+        {
+            self.advance_idle(start);
+            self.idle_at = None;
+        } else {
+            self.advance_idle(now);
         }
         let transmitting = self.tx.next_completion().is_some();
         if self.tx.complete(now) && transmitting {
             self.regs[7] |= TC;
+        }
+    }
+    fn advance_idle(&mut self, now: u64) {
+        if self.idle_at.is_some_and(|deadline| deadline <= now) {
+            self.regs[7] |= IDLE;
+            self.idle_armed = false;
+            self.idle_at = None;
         }
     }
     pub fn receive(&mut self, bytes: &[u8], now: u64, rate: Rate) -> Result<(), &'static str> {
@@ -97,8 +137,14 @@ impl Serial {
         };
         period.end_after(deadline, bytes.len())?;
         for &byte in bytes {
+            let start = deadline.ns;
             deadline = period.end_after(deadline, 1)?;
-            self.incoming.push_back((deadline.ns, byte));
+            self.incoming.push_back(Incoming {
+                start,
+                end: deadline.ns,
+                idle: period.end_after(deadline, 1).ok().map(|d| d.ns),
+                byte,
+            });
             self.tail = deadline;
         }
         Ok(())
@@ -162,6 +208,10 @@ impl Serial {
                 self.regs[7] &= !TC;
             }
             0 => {
+                if v & 5 != 5 {
+                    self.idle_at = None;
+                    self.idle_armed = false;
+                }
                 if (self.regs[0] ^ v) & FIFOEN != 0 {
                     self.tx
                         .set_capacity(if v & FIFOEN != 0 { FIFO_CAPACITY } else { 1 });
@@ -180,9 +230,22 @@ impl Serial {
         if self.regs[0] & FIFOEN == 0 {
             return 0;
         }
-        (if self.tx.fifo_empty() { TXFE } else { 0 })
-            | (if self.rx.len() == FIFO_CAPACITY {
-                RXFF
+        let tx = self.tx.fifo_len();
+        let rx = self.rx.len();
+        let threshold = |shift: u32| {
+            [2, 4, 8, 12, 14, FIFO_CAPACITY]
+                .get(((self.regs[2] >> shift) & 7) as usize)
+                .copied()
+        };
+        (if tx == 0 { TXFE } else { 0 })
+            | (if rx == FIFO_CAPACITY { RXFF } else { 0 })
+            | (if threshold(29).is_some_and(|value| FIFO_CAPACITY - tx >= value) {
+                TXFT
+            } else {
+                0
+            })
+            | (if threshold(25).is_some_and(|value| rx >= value) {
+                RXFT
             } else {
                 0
             })
@@ -194,16 +257,20 @@ impl Serial {
             && ((!self.rx.is_empty() && self.regs[0] & ((1 << 5) | 4) == ((1 << 5) | 4))
                 || (self.tx.ready(now) && self.regs[0] & ((1 << 7) | 8) == ((1 << 7) | 8))
                 || (self.regs[7] & self.regs[0] & TC != 0)
+                || (self.regs[7] & self.regs[0] & IDLE != 0)
                 || (fifo & TXFE != 0 && self.regs[0] & ((1 << 30) | 8) == ((1 << 30) | 8))
                 || (fifo & RXFF != 0 && self.regs[0] & ((1 << 31) | 4) == ((1 << 31) | 4))
+                || (fifo & TXFT != 0 && self.regs[0] & 8 != 0 && self.regs[2] & TXFTIE != 0)
+                || (fifo & RXFT != 0 && self.regs[0] & 4 != 0 && self.regs[2] & RXFTIE != 0)
                 || (self.regs[7] & (1 << 3) != 0 && self.regs[2] & 1 != 0))
     }
     pub fn next(&self) -> Option<u64> {
         self.incoming
             .front()
-            .map(|v| v.0)
+            .map(|v| v.end)
             .into_iter()
             .chain(self.tx.next_completion())
+            .chain(self.idle_at)
             .min()
     }
     pub fn take(&mut self) -> Vec<(u64, u8)> {
@@ -214,6 +281,74 @@ impl Serial {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_irq_waits_one_frame_and_rearms_on_new_reception() {
+        let mut serial = Serial::default();
+        let rate = Rate::new(64_000_000, 1);
+        serial.write(0xc, 64, 0, None).unwrap(); // 10 us per frame.
+        serial.write(0, FIFOEN | IDLE | 5, 0, None).unwrap();
+        serial.receive(&[0x11], 0, rate).unwrap();
+        serial.advance(10_000);
+        assert_eq!(serial.next(), Some(20_000));
+        serial.receive(&[0x22], 17_000, rate).unwrap();
+        assert!(!serial.irq(20_000)); // Another frame has already started.
+        assert!(!serial.irq(36_999));
+        assert_eq!(serial.next(), Some(37_000));
+        assert!(serial.irq(37_000));
+        assert_eq!(serial.read(0x1c, 37_000).unwrap() & IDLE, IDLE);
+        let clear = 0x20;
+        serial.write(clear, IDLE, 37_000, None).unwrap();
+        assert!(!serial.irq(100_000));
+        assert_eq!(serial.next(), None);
+
+        serial.receive(&[0x33, 0x44], 100_000, rate).unwrap();
+        assert!(!serial.irq(129_999));
+        assert!(serial.irq(130_000)); // One gap after the complete burst.
+        assert_eq!(serial.read(0x24, 130_000).unwrap(), 0x11);
+        assert_eq!(serial.read(0x1c, 130_000).unwrap() & IDLE, IDLE);
+    }
+
+    #[test]
+    fn fifo_threshold_irqs_follow_rx_occupancy_and_tx_space() {
+        let mut serial = Serial::default();
+        let rate = Rate::new(64_000_000, 1);
+        serial.write(0xc, 64, 0, None).unwrap(); // 10 us per frame.
+        let thresholds = (2 << 29) | (1 << 25); // 8 TX slots or 4 RX bytes.
+        serial
+            .write(8, thresholds | TXFTIE | RXFTIE, 0, None)
+            .unwrap();
+        serial.write(0, FIFOEN | 13, 0, None).unwrap();
+        assert_eq!(serial.read(0x1c, 0).unwrap() & (TXFT | RXFT), TXFT);
+        assert!(serial.irq(0));
+        for byte in 0..10 {
+            serial.write(0x28, byte, 0, Some(rate)).unwrap();
+        }
+        serial.receive(&[1, 2, 3, 4], 0, rate).unwrap();
+        assert_eq!(serial.read(0x1c, 9999).unwrap() & (TXFT | RXFT), 0);
+        assert!(!serial.irq(9999));
+        assert_eq!(serial.read(0x1c, 10_000).unwrap() & (TXFT | RXFT), TXFT);
+        assert!(serial.irq(10_000));
+
+        serial.write(8, thresholds | RXFTIE, 10_000, None).unwrap();
+        assert!(!serial.irq(39_999));
+        assert_eq!(
+            serial.read(0x1c, 40_000).unwrap() & (TXFT | RXFT),
+            TXFT | RXFT
+        );
+        assert!(serial.irq(40_000));
+        assert_eq!(serial.read(0x24, 40_000).unwrap(), 1);
+        assert_eq!(serial.read(0x1c, 40_000).unwrap() & RXFT, 0);
+        assert!(!serial.irq(40_000));
+
+        serial.write(8, (5 << 29) | TXFTIE, 40_000, None).unwrap();
+        assert!(!serial.irq(89_999));
+        assert!(serial.irq(90_000)); // Last byte moved into the shifter.
+        assert_eq!(
+            serial.read(0x1c, 90_000).unwrap() & (TXFT | TXFE | TC),
+            TXFT | TXFE
+        );
+    }
 
     #[test]
     fn eight_times_oversampling_prescaler_and_stop_bits_set_frame_deadlines() {
