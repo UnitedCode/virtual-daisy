@@ -38,8 +38,10 @@ same ELF and input, the default Rust host produces 3,238 frames and Renode
 [one-cycle control](#instruction-pacing-control-v0250) reduces the error to
 0.019469 RMS. Both Rust runs have zero CPU and FIFO errors.
 
-The [longer production captures](#matched-current-firmware-audio) also
-differ after compensating for a constant delay.
+The [FFT timing trace](#production-dsp-mask-timing) isolates a fetch timing
+difference that changes when firmware reads one DMA ring word. The
+[longer production captures](#matched-current-firmware-audio) also differ
+after compensating for a constant delay.
 
 **Keyboard MIDI** matches all 93 bytes in their original checkpoint windows in
 the 350 ms Rev7 replay with
@@ -1357,6 +1359,19 @@ The TX DMA IRQ arrives about 3.9 µs before the Rust mask and about 1.0 µs afte
 the Renode mask. That difference changes whether the audio handler reads
 one RX ring word before or after DMA writes it. The separate masked loopback
 guest matches both runtimes when the mask and input are held constant.
+
+From FFT entry to the mask write, the Rust host reports 3,151 ns more
+CPU bus wait. Instruction fetches account for 2,688 ns of that difference.
+In a private Renode control, synchronizing board time before translated
+instruction fetches during the FFT window raised fetch waits from 4,506 ns
+to 7,181 ns. The Rust run measured 7,194 ns.
+
+The control matches Rust on all 3,240 shared stereo frames. Stock Renode
+still differs by 0.019469 RMS across those frames. Synchronizing fetches
+throughout the run leaves about 0.000118 RMS difference against Rust.
+Synchronizing only cacheable fetches gives the same RMS to six decimal
+places and preserves the stock Renode frame count. The release comparisons
+use stock Renode as their baseline.
 
 ### TIM2 compare toggle (v0.2.83)
 
