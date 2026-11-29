@@ -351,14 +351,8 @@ impl Seed {
             self.sync_memory()?;
         }
         self.serial.advance(self.now);
-        self.timer.advance(
-            ns as u64,
-            if self.active(0x40000000) {
-                self.clock.domain_hz(6)?
-            } else {
-                0.
-            },
-        );
+        let timer_rate = self.timer_rate()?;
+        self.timer.advance(ns as u64, timer_rate);
         let qrate = self.clock.qspi_clock()?;
         self.peripherals
             .get_mut(&0x52005000)
@@ -424,7 +418,7 @@ impl Seed {
         {
             ns = ns.min(event.saturating_sub(self.now).max(1));
         }
-        if let Some(t) = self.timer.next_ns(self.clock.domain_hz(6)?) {
+        if let Some(t) = self.timer.next_ns(self.timer_rate()?) {
             ns = ns.min(t);
         }
         // The SAI deadline is read without mutating FIFO state.
@@ -437,6 +431,13 @@ impl Seed {
             .div_ceil(u128::from(self.rate.denominator) * 1_000_000_000)
             .max(1);
         Ok(cycles.min(u128::from(u32::MAX)) as u32)
+    }
+    fn timer_rate(&self) -> Result<Option<Rate>, &'static str> {
+        if self.active(0x40000000) {
+            self.clock.clocks().domain_rate(6)
+        } else {
+            Ok(None)
+        }
     }
     pub(super) fn interrupts(&mut self) -> [(usize, bool); 15] {
         let dma = self.peripherals[&0x40020000].1.dma_interrupts();
