@@ -500,7 +500,7 @@ this run at 200,000,003 ns, three ns beyond the requested boundary.
 | SysTick silicon scope | Selectable core and core/8 clocks, matching revision V. Earlier revision-Y behavior without the /8 divider is not a selectable silicon profile; see [ES0392](https://www.st.com/resource/en/errata_sheet/es0392-stm32h747xibixg-device-errata-stmicroelectronics.pdf), SysTick external-clock erratum. Board codec revisions do not identify the die revision. |
 | Audio | Stereo serial PCM, codec routing/power/mute and validated clocks. Exact rational rate is recorded. Converter analog noise, clipping curves and complete filter coefficients/rounding are not modeled. |
 | Memory | Populated H750 memories, shared cache/fabric, FMC SDRAM, internal flash and external IS25LP064A controller/chip models. Retention, electrical signal integrity and physical contention timing are unverified. |
-| General peripherals | GPIO A–K; DMA1 word transfers for SAI/explicit requests; USART1 8N1/oversampling16/prescaler1; TIM2 internal up-counter/update; blocking I²C1/2 master writes; single-channel software ADC1/2 conversions. Other modes/peripherals require models. |
+| General peripherals | GPIO A–K; DMA1 word transfers for SAI/explicit requests; USART1 8N1/oversampling16/prescaler1; TIM2 internal up-counter/update; blocking seven-bit I²C1/2 master reads and writes; single-channel software ADC1/2 conversions. Other modes/peripherals require models. |
 | Reset | Keyed SYSRESETREQ and modeled RCC controller resets. Reset transient timing, brownout and the boot ROM are not modeled. |
 | Carrier hardware | Supplied by each project through `Carrier`; no implicit screen, keypad, pots, USB or Bluetooth device. |
 | Physical acceptance | No independent real-board trace/audio captures have been compared. Reports retain `hardware_equivalence=UNVERIFIED`. |
@@ -1138,3 +1138,11 @@ steps. At 192 MHz with ARR=191, the update interrupt now asserts at 1,000 ns
 whether the scheduler advances in one step or 1,000 individual nanoseconds.
 The regression also checks a fractional kernel clock, the prescaler, and the
 deadline immediately before an update. A gated timer supplies no wake deadline.
+
+### I²C master receive (v0.2.57)
+
+A carrier can answer a seven-bit read after a register-pointer write and
+repeated START. The fixture receives 257 bytes in two segments. It programs the
+reload while the last byte of the first segment is still waiting in RXDR, then
+checks that every byte arrives in order and that AUTOEND releases the bus.
+See [RM0433, master receiver](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32-bit-mcus-stmicroelectronics.pdf).

@@ -25,7 +25,7 @@ development. Pin the Git revision or a release tag in shared projects:
 
 ```toml
 [dependencies]
-virtual-daisy = { git = "https://github.com/UnitedCode/virtual-daisy", tag = "v0.2.56" }
+virtual-daisy = { git = "https://github.com/UnitedCode/virtual-daisy", tag = "v0.2.57" }
 ```
 
 `rust-host` is enabled by default. Projects using only the peripheral models or
@@ -46,6 +46,7 @@ Only override the methods your carrier uses:
 | --- | --- |
 | `pins` | GPIO ports A–K: `(driven_mask, high_levels)` for each port. Cleared mask bits release contacts previously owned by this carrier. |
 | `i2c_write` | Completed master writes; bus numbers 1/2 and seven-bit address. Model the addressed device or return an error. |
+| `i2c_read` | Fill the supplied byte slice for a master read on bus 1/2, or return an error. Each read segment requests up to 255 bytes. |
 | `adc_input` | Single-ended input in microvolts, 0–3,300,000; includes current GPIO outputs and virtual time. |
 | `next_event` | Absolute time of the next input change, so sleeping firmware can wake at that boundary. |
 
@@ -54,6 +55,8 @@ WM8731 on I²C2/address `0x1a` belongs to the Seed, not your carrier.
 
 A master write that uses I²C `RELOAD` reaches the carrier as one byte slice.
 The bus stays busy through `TCR` and through software-end `TC`, until STOP.
+For a register-pointer write followed by a repeated START, the same carrier
+handles the write first and then fills the requested read segment.
 
 ADC1 and ADC2 sample the carrier on a software conversion. The data register
 acknowledges EOC when firmware reads it. Each ADC keeps up to eight unread
