@@ -25,7 +25,7 @@ development. Pin the Git revision or a release tag in shared projects:
 
 ```toml
 [dependencies]
-virtual-daisy = { git = "https://github.com/UnitedCode/virtual-daisy", tag = "v0.2.57" }
+virtual-daisy = { git = "https://github.com/UnitedCode/virtual-daisy", tag = "v0.2.58" }
 ```
 
 `rust-host` is enabled by default. Projects using only the peripheral models or
@@ -61,7 +61,8 @@ handles the write first and then fills the requested read segment.
 ADC1 and ADC2 sample the carrier on a software conversion. The data register
 acknowledges EOC when firmware reads it. Each ADC keeps up to eight unread
 results in preserve mode, or the latest result in overwrite mode. Both ADCs
-share IRQ18. Sampling and conversion complete at the software trigger.
+share IRQ18. The carrier is sampled at the end of the programmed sample time.
+Conversion completes after the nominal resolution-dependent ADC clocks.
 
 The [recording example](../examples/record_i2c.rs) shows the attachment pattern:
 

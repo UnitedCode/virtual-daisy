@@ -1146,3 +1146,15 @@ repeated START. The fixture receives 257 bytes in two segments. It programs the
 reload while the last byte of the first segment is still waiting in RXDR, then
 checks that every byte arrives in order and that AUTOEND releases the bus.
 See [RM0433, master receiver](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32-bit-mcus-stmicroelectronics.pdf).
+
+### ADC sampling and conversion timing (v0.2.58)
+
+The Rust host clocks ADC1/2 software conversions from the RCC source, CKMODE
+and prescaler, including the rev V analog divide-by-two. SMPR selects the
+sampling deadline. The carrier supplies its input at that deadline, then EOC
+and EOS become available after the nominal resolution-dependent conversion
+time. The test checks the 157 ns sample and 625 ns result for a 14-bit conversion
+at 16 MHz. This models the nominal clocks from ADSTART and omits analog
+settling and trigger resynchronization latency.
+[RM0433, ADC clocks and SMPR](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743-753-and-stm32h750-value-line-advanced-armbased-32-bit-mcus-stmicroelectronics.pdf)
+[STM32H750 datasheet, ADC characteristics](https://www.st.com/resource/en/datasheet/stm32h750xb.pdf)

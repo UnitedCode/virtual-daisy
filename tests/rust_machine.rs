@@ -327,11 +327,13 @@ fn adc_results_preserve_fifo_order_and_signal_overrun_on_the_shared_irq() {
     fn convert(m: &mut Machine, base: u32, channel: u32) {
         m.write32(base + 0x30, channel << 6).unwrap();
         m.write32(base + 8, POWER | 1 | (1 << 2)).unwrap();
+        m.run_until(m.time_ns() + 500, 50_000).unwrap();
     }
     let expected = |channel: u32| channel * 65535 / 30;
     let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
     m.attach(Box::new(Input));
     m.write32(0x580244d8, 1 << 5).unwrap();
+    m.write32(0x40022308, 1 << 16).unwrap(); // CKMODE=adc_sclk/1.
     for base in [ADC1, ADC2] {
         m.write32(base + 8, POWER).unwrap();
         m.write32(base + 8, POWER | 1).unwrap();
@@ -375,6 +377,67 @@ fn adc_results_preserve_fifo_order_and_signal_overrun_on_the_shared_irq() {
         assert_eq!(m.read32(base).unwrap(), 0);
         assert_eq!(m.read32(base + 0x40).unwrap(), 0);
     }
+}
+
+#[test]
+fn adc_software_conversion_samples_before_completing() {
+    use std::{cell::RefCell, rc::Rc};
+    use virtual_daisy::machine::{Carrier, Error};
+
+    type Samples = Rc<RefCell<Vec<(u8, u8, u64)>>>;
+    struct Sensor(Samples);
+    impl Carrier for Sensor {
+        fn adc_input(
+            &mut self,
+            adc: u8,
+            channel: u8,
+            _outputs: &[u16; 11],
+            now: u64,
+        ) -> Result<u32, Error> {
+            self.0.borrow_mut().push((adc, channel, now));
+            Ok(1_650_000)
+        }
+    }
+
+    const ADC1: u32 = 0x40022000;
+    const CONTROL: u32 = ADC1 + 8;
+    const POWER: u32 = (1 << 28) | 1;
+    const ADSTART: u32 = 1 << 2;
+    const EOSMP: u32 = 1 << 1;
+    const EOC: u32 = 1 << 2;
+    const EOS: u32 = 1 << 3;
+    let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
+    let samples = Samples::default();
+    m.attach(Box::new(Sensor(samples.clone())));
+    m.write32(0x580244d8, 1 << 5).unwrap();
+    m.write32(0x58024458, 2 << 16).unwrap(); // ADCSEL=per_ck=64 MHz.
+    m.write32(0x40022308, 1 << 18).unwrap(); // PRESC=/2, and rev V applies another /2.
+    m.write32(ADC1 + 0xc, 1 << 2).unwrap(); // 14-bit conversion.
+    m.write32(ADC1 + 0x14, 1 << 15).unwrap(); // Channel 5, 2.5 sample clocks.
+    m.write32(ADC1 + 0x30, 5 << 6).unwrap();
+    m.write32(CONTROL, POWER).unwrap();
+    let start = m.time_ns();
+    m.write32(CONTROL, POWER | ADSTART).unwrap();
+    assert!(samples.borrow().is_empty());
+    assert_eq!(m.read32(CONTROL).unwrap() & ADSTART, ADSTART);
+
+    m.run_until(start + 300, 50_000).unwrap();
+    assert_eq!(*samples.borrow(), vec![(1, 5, start + 157)]);
+    assert_eq!(m.read32(ADC1).unwrap() & (EOSMP | EOC | EOS), EOSMP);
+    assert_eq!(m.read32(CONTROL).unwrap() & ADSTART, ADSTART);
+    m.run_until(start + 625, 50_000).unwrap(); // (2.5 + 7.5) / 16 MHz.
+    m.step().unwrap();
+    assert_eq!(m.read32(CONTROL).unwrap() & ADSTART, 0);
+    assert_eq!(m.read32(ADC1 + 0x40).unwrap(), 8191);
+    assert_eq!(m.read32(ADC1).unwrap() & (EOSMP | EOC | EOS), EOSMP | EOS);
+
+    m.write32(ADC1, EOSMP | EOS).unwrap();
+    m.write32(CONTROL, POWER | ADSTART).unwrap();
+    m.write32(CONTROL, POWER | (1 << 4)).unwrap(); // ADSTP.
+    m.run_until(m.time_ns() + 1000, 50_000).unwrap();
+    assert_eq!(samples.borrow().len(), 1);
+    assert_eq!(m.read32(CONTROL).unwrap() & (ADSTART | (1 << 4)), 0);
+    assert_eq!(m.read32(ADC1).unwrap() & (EOSMP | EOC | EOS), 0);
 }
 
 #[test]
