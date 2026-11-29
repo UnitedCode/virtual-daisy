@@ -1,4 +1,9 @@
-use super::{serial::Serial, timer::Timer, wire::I2c, AudioCaptureStats, Error};
+use super::{
+    serial::Serial,
+    timer::Timer,
+    wire::{I2c, Transfer},
+    AudioCaptureStats, Error,
+};
 use crate::{board::Board, clock::Rate, memory::SystemMemory, Peripheral};
 use std::{
     cell::RefCell,
@@ -16,6 +21,10 @@ pub trait Carrier {
     /// Complete an I²C write to an external device. Buses are numbered 1 and 2.
     fn i2c_write(&mut self, _bus: u8, _address: u8, _bytes: &[u8]) -> Result<(), Error> {
         Err(Error::new("no I2C device attached at this address"))
+    }
+    /// Fill a master read segment from a seven-bit device on bus 1 or 2.
+    fn i2c_read(&mut self, _bus: u8, _address: u8, _bytes: &mut [u8]) -> Result<(), Error> {
+        Err(Error::new("no I2C read device attached at this address"))
     }
     /// Supply a single-ended ADC input in microvolts (0–3,300,000).
     fn adc_input(
@@ -731,17 +740,10 @@ impl Seed {
             }
             0x40005400..=0x40005bff => {
                 let bus = ((a - 0x40005400) / 0x400) as usize;
-                if let Some((address, bytes)) = self.i2c[bus].write((a - 0x40005400) % 0x400, v)? {
-                    if bus == 1 && address == 0x1a && self.profile == Board::Rev5 {
-                        self.codec.i2c_write(&bytes)?;
-                    } else if let Some(carrier) = &mut self.carrier {
-                        if let Err(e) = carrier.i2c_write(bus as u8 + 1, address, &bytes) {
-                            self.error = Some(e.to_string());
-                            return Err("carrier I2C transaction failed");
-                        }
-                    } else {
-                        return Err("no I2C device attached at this address");
-                    }
+                if let Some((address, transfer)) =
+                    self.i2c[bus].write((a - 0x40005400) % 0x400, v)?
+                {
+                    self.i2c_transfer(bus, address, transfer)?;
                 }
             }
             0x40022000..=0x400223ff => self.adc_write(a - 0x40022000, v)?,
@@ -786,6 +788,38 @@ impl Seed {
                 }
                 return Err("unmapped peripheral write");
             }
+        }
+        Ok(())
+    }
+    fn i2c_transfer(
+        &mut self,
+        bus: usize,
+        address: u8,
+        transfer: Transfer,
+    ) -> Result<(), &'static str> {
+        if bus == 1 && address == 0x1a && self.profile == Board::Rev5 {
+            return match transfer {
+                Transfer::Write(bytes) => self.codec.i2c_write(&bytes),
+                Transfer::Read(_) => Err("reads from the built-in I2C codec are unsupported"),
+            };
+        }
+        let carrier = self
+            .carrier
+            .as_mut()
+            .ok_or("no I2C device attached at this address")?;
+        let result = match transfer {
+            Transfer::Write(bytes) => carrier.i2c_write(bus as u8 + 1, address, &bytes),
+            Transfer::Read(mut bytes) => {
+                let result = carrier.i2c_read(bus as u8 + 1, address, &mut bytes);
+                if result.is_ok() {
+                    self.i2c[bus].supply_read(bytes);
+                }
+                result
+            }
+        };
+        if let Err(error) = result {
+            self.error = Some(error.to_string());
+            return Err("carrier I2C transaction failed");
         }
         Ok(())
     }

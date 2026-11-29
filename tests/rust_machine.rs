@@ -228,6 +228,79 @@ fn i2c_reload_keeps_a_single_carrier_write_and_busy_until_stop() {
 }
 
 #[test]
+fn i2c_carrier_reads_after_repeated_start_and_preserves_the_reload_boundary() {
+    use std::{cell::RefCell, rc::Rc};
+    use virtual_daisy::machine::{Carrier, Error};
+
+    struct Sensor {
+        cursor: u8,
+        reads: Rc<RefCell<Vec<usize>>>,
+    }
+    impl Carrier for Sensor {
+        fn i2c_write(&mut self, bus: u8, address: u8, bytes: &[u8]) -> Result<(), Error> {
+            assert_eq!((bus, address), (1, 0x48));
+            assert_eq!(bytes, &[0x10]);
+            self.cursor = bytes[0];
+            Ok(())
+        }
+
+        fn i2c_read(&mut self, bus: u8, address: u8, bytes: &mut [u8]) -> Result<(), Error> {
+            assert_eq!((bus, address), (1, 0x48));
+            self.reads.borrow_mut().push(bytes.len());
+            for byte in bytes {
+                *byte = self.cursor;
+                self.cursor = self.cursor.wrapping_add(1);
+            }
+            Ok(())
+        }
+    }
+
+    const BASE: u32 = 0x40005400;
+    const CR2: u32 = BASE + 4;
+    const ISR: u32 = BASE + 0x18;
+    const RXDR: u32 = BASE + 0x24;
+    const RXNE: u32 = 1 << 2;
+    const STOPF: u32 = 1 << 5;
+    const TC: u32 = 1 << 6;
+    const TCR: u32 = 1 << 7;
+    const BUSY: u32 = 1 << 15;
+    const FLAGS: u32 = RXNE | STOPF | TC | TCR | BUSY;
+    const START: u32 = 1 << 13;
+    const RELOAD: u32 = 1 << 24;
+    const AUTOEND: u32 = 1 << 25;
+    const ADDRESS: u32 = 0x48 << 1;
+
+    let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
+    let reads = Rc::new(RefCell::new(Vec::new()));
+    m.attach(Box::new(Sensor {
+        cursor: 0,
+        reads: reads.clone(),
+    }));
+    m.write32(0x580244e8, 1 << 21).unwrap();
+    m.write32(BASE, 1).unwrap();
+    m.write32(CR2, ADDRESS | START | (1 << 16)).unwrap();
+    m.write32(BASE + 0x28, 0x10).unwrap();
+    assert_eq!(m.read32(ISR).unwrap() & FLAGS, BUSY | TC);
+    m.write32(CR2, ADDRESS | START | (1 << 10) | (255 << 16) | RELOAD)
+        .unwrap();
+    for index in 0..254 {
+        assert_eq!(m.read32(ISR).unwrap() & FLAGS, BUSY | RXNE);
+        assert_eq!(m.read32(RXDR).unwrap(), (0x10 + index) & 255);
+    }
+
+    // The final byte from the first segment is still in RXDR at TCR.
+    assert_eq!(m.read32(ISR).unwrap() & FLAGS, BUSY | RXNE | TCR);
+    m.write32(CR2, (2 << 16) | AUTOEND).unwrap();
+    assert_eq!(m.read32(RXDR).unwrap(), 0x0e);
+    assert_eq!(m.read32(ISR).unwrap() & FLAGS, BUSY | RXNE);
+    assert_eq!(m.read32(RXDR).unwrap(), 0x0f);
+    assert_eq!(m.read32(ISR).unwrap() & FLAGS, STOPF | RXNE);
+    assert_eq!(m.read32(RXDR).unwrap(), 0x10);
+    assert_eq!(m.read32(ISR).unwrap() & FLAGS, STOPF);
+    assert_eq!(*reads.borrow(), vec![255, 2]);
+}
+
+#[test]
 fn adc_results_preserve_fifo_order_and_signal_overrun_on_the_shared_irq() {
     use virtual_daisy::machine::{Carrier, Error};
 
