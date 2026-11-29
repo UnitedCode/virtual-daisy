@@ -6,8 +6,9 @@ pub fn check(data: &[u8]) -> Result<(), String> {
         return Err(format!("Invalid TIM2 PWM result size at {ADDRESS:#x}"));
     }
     let expected = [0x3257_4d50u32, 1, 0, 2, 1, 0, 2];
-    for (index, (expected, bytes)) in expected.into_iter().zip(data.chunks_exact(4)).enumerate() {
-        let actual = u32::from_le_bytes(bytes.try_into().unwrap());
+    let (words, _) = data.as_chunks::<4>();
+    for (index, (expected, &bytes)) in expected.into_iter().zip(words).enumerate() {
+        let actual = u32::from_le_bytes(bytes);
         if actual != expected {
             return Err(format!(
                 "TIM2 PWM guest word {index}: expected {expected:#x}, got {actual:#x}"
