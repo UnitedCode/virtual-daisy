@@ -1,4 +1,9 @@
 //! Integer-nanosecond progress without grouping whole CPU cycles.
+/// Convert the fractional part of a nanosecond to a new denominator.
+pub(crate) fn rescale_phase(phase: u128, from: u64, to: u64) -> u128 {
+    phase * u128::from(to) / u128::from(from)
+}
+
 #[derive(Default)]
 pub(crate) struct CpuProgress {
     remainder: u64,
@@ -14,7 +19,11 @@ impl CpuProgress {
         } else {
             // Preserve the sub-nanosecond phase across a rate change, rounded
             // down by less than one unit of the new fractional denominator.
-            u128::from(self.remainder) * u128::from(mips) / u128::from(self.mips)
+            rescale_phase(
+                u128::from(self.remainder),
+                u64::from(self.mips),
+                u64::from(mips),
+            )
         };
         let ticks = u128::from(cycles) * 1000 + remainder;
         let ns = u64::try_from(ticks / u128::from(mips))
