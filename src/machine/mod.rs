@@ -64,6 +64,16 @@ pub struct AudioCaptureStats {
     pub overruns: u64,
 }
 
+/// Deadline policy for software-triggered ADC1/2 conversions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AdcTiming {
+    /// Schedule sampling and conversion from the RCC kernel clock.
+    #[default]
+    Modeled,
+    /// Sample and finish on the trigger write, as in the Renode reference.
+    Immediate,
+}
+
 /// Instruction retirement policy for the timed Rust host.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum InstructionPacing {
@@ -203,6 +213,11 @@ impl Machine {
     /// Attach a project's external controls and I²C devices before running it.
     pub fn attach(&mut self, carrier: Box<dyn Carrier>) {
         self.seed.borrow_mut().carrier = Some(carrier);
+    }
+    /// Choose ADC timing before running the firmware. Guest resets retain it.
+    pub fn set_adc_timing(&mut self, timing: AdcTiming) -> Result<(), Error> {
+        self.seed.borrow_mut().set_adc_timing(timing)?;
+        Ok(())
     }
     /// Select a comparison policy for the timed interpreter. Bus and exception
     /// waits are still modeled. The setting persists across guest resets.

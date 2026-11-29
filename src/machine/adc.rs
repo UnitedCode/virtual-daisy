@@ -22,13 +22,16 @@ pub(super) struct Scan {
 impl Scan {
     pub fn new(
         start: u64,
-        rate: Rate,
+        rate: Option<Rate>,
         resolution: u32,
         overwrite: bool,
         channels: &[u8],
         smpr: [u32; 2],
     ) -> Result<Self, &'static str> {
         let offset = |half_clocks: u32| {
+            let Some(rate) = rate else {
+                return Ok(0);
+            };
             let ns = (u128::from(half_clocks) * u128::from(rate.denominator) * 1_000_000_000)
                 .div_ceil(2 * u128::from(rate.numerator));
             u64::try_from(ns).map_err(|_| "ADC conversion deadline overflow")

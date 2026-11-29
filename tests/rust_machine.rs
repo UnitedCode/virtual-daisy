@@ -689,6 +689,31 @@ fn adc_scan_samples_all_regular_ranks_and_ends_only_after_the_last_result() {
 }
 
 #[test]
+fn adc_immediate_timing_completes_on_the_trigger_write() {
+    use virtual_daisy::machine::AdcTiming;
+
+    const ADC1: u32 = 0x40022000;
+    const CONTROL: u32 = ADC1 + 8;
+    const POWER: u32 = (1 << 28) | 1;
+    const ADSTART: u32 = 1 << 2;
+    const STATUS: u32 = (1 << 1) | (1 << 2) | (1 << 3); // EOSMP, EOC, EOS
+    let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
+    m.set_adc_timing(AdcTiming::Immediate).unwrap();
+    m.write32(0x580244d8, 1 << 5).unwrap();
+    m.write32(0x58024458, 2 << 16).unwrap();
+    m.write32(ADC1 + 0x14, 7).unwrap(); // Longest sample window.
+    m.write32(CONTROL, POWER).unwrap();
+    let start = m.time_ns();
+    m.write32(CONTROL, POWER | ADSTART).unwrap();
+    assert_eq!(m.time_ns(), start);
+    assert_eq!(m.read32(CONTROL).unwrap() & ADSTART, 0);
+    assert_eq!(m.read32(ADC1).unwrap() & STATUS, STATUS);
+    assert_eq!(m.read32(ADC1 + 0x40).unwrap(), 0);
+    m.step().unwrap();
+    assert!(m.set_adc_timing(AdcTiming::Modeled).is_err());
+}
+
+#[test]
 fn adc_software_conversion_samples_before_completing() {
     use std::{cell::RefCell, rc::Rc};
     use virtual_daisy::machine::{Carrier, Error};

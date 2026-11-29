@@ -85,6 +85,7 @@ pub struct Seed {
     i2c: [I2c; 2],
     adc: BTreeMap<u32, u32>,
     adc_results: [VecDeque<u32>; 2],
+    adc_timing: super::AdcTiming,
     adc_conversions: [Option<Scan>; 2],
     pub(super) carrier: Option<Box<dyn Carrier>>,
     carrier_masks: [u16; 11],
@@ -160,6 +161,7 @@ impl Seed {
             i2c: core::array::from_fn(|_| I2c::default()),
             adc: BTreeMap::new(),
             adc_results: Default::default(),
+            adc_timing: super::AdcTiming::default(),
             adc_conversions: [None, None],
             carrier: None,
             carrier_masks: [0; 11],
@@ -1355,7 +1357,7 @@ impl Seed {
         }
         Scan::new(
             self.now,
-            rate,
+            (self.adc_timing == super::AdcTiming::Modeled).then_some(rate),
             resolution,
             config & (1 << 12) != 0,
             &channels[..len],
@@ -1444,6 +1446,17 @@ impl Seed {
             }
         }
         self.adc.insert(o, v);
+        if self.adc_timing == super::AdcTiming::Immediate {
+            self.advance_adc(0)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_adc_timing(&mut self, timing: super::AdcTiming) -> Result<(), &'static str> {
+        if self.now != 0 || self.adc_conversions.iter().any(Option::is_some) {
+            return Err("Choose ADC timing before running firmware or triggering a conversion");
+        }
+        self.adc_timing = timing;
         Ok(())
     }
 }

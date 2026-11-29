@@ -112,6 +112,10 @@ Their MIDI and scan formats match the reference runner. Replay defaults to
 one-cycle instruction pacing. Pass `--instruction-pacing modeled` to compare the
 Rust timing model. Byte timestamps can differ between runtimes.
 
+For startup timing comparisons, add `--adc-timing immediate` to complete ADC
+conversions on the trigger write, as the Renode keyboard runner does. The default
+models sampling and conversion clocks. The report records which mode ran.
+
 Replay models the analog mux wiring and provides an I²C write sink for the OLED.
 The Renode command also collects firmware RTT logs.
 

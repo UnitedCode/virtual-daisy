@@ -5,10 +5,10 @@ use std::{cell::RefCell, ffi::OsString, path::Path, rc::Rc};
 use virtual_daisy::{
     board::Board,
     keyboard::Carrier as Keyboard,
-    machine::{Carrier, Error, InstructionPacing, Machine},
+    machine::{AdcTiming, Carrier, Error, InstructionPacing, Machine},
 };
 
-const HELP: &str = "Usage: virtual-daisy keyboard-native --elf keyboard.elf --board rev7 --scenario actions.csv --out results/keyboard\n       [--instruction-pacing one-cycle|modeled]";
+const HELP: &str = "Usage: virtual-daisy keyboard-native --elf keyboard.elf --board rev7 --scenario actions.csv --out results/keyboard\n       [--instruction-pacing one-cycle|modeled] [--adc-timing modeled|immediate]";
 
 enum Action<'a> {
     Input(usize, usize, u32),
@@ -132,6 +132,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut scenario = None;
     let mut out = None;
     let mut pacing = InstructionPacing::OneCycle;
+    let mut adc_timing = AdcTiming::Modeled;
     for [option, value] in args.as_chunks::<2>().0 {
         match option.to_str() {
             Some("--elf") => elf = Some(PathBuf::from(value)),
@@ -146,6 +147,13 @@ pub fn run(args: &[OsString]) -> Result<()> {
             Some("--scenario") => scenario = Some(PathBuf::from(value)),
             Some("--out") => out = Some(PathBuf::from(value)),
             Some("--instruction-pacing") => pacing = emulate::parse_pacing(value)?,
+            Some("--adc-timing") => {
+                adc_timing = match value.to_str() {
+                    Some("modeled") => AdcTiming::Modeled,
+                    Some("immediate") => AdcTiming::Immediate,
+                    _ => return Err("ADC timing must be modeled or immediate".into()),
+                };
+            }
             _ => return Err(format!("Unknown option {}\n{HELP}", option.to_string_lossy()).into()),
         }
     }
@@ -155,6 +163,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let actions = parse_scenario(&csv)?;
     let mut machine = Machine::from_elf(board, &firmware)?;
     machine.set_instruction_pacing(pacing)?;
+    machine.set_adc_timing(adc_timing)?;
     let keyboard = Rc::new(RefCell::new(Keyboard::default()));
     machine.attach(Box::new(Fixture(keyboard.clone())));
     let directory = emulate::capture_directory(&out.ok_or("Supply --out DIRECTORY")?)?;
@@ -179,8 +188,12 @@ pub fn run(args: &[OsString]) -> Result<()> {
     } else {
         "failed"
     };
+    let adc_timing = match adc_timing {
+        AdcTiming::Modeled => "modeled",
+        AdcTiming::Immediate => "immediate",
+    };
     fs::write(directory.join("report.txt"),format!(
-        "backend=rust\nsdk_version={}\nboard={}\nfirmware_sha256={hash}\ninstruction_pacing={pacing}\nstatus={status}\nelapsed_ns={}\nfinal_pc=0x{:08x}\ncfsr=0x{cfsr:08x}\nhfsr=0x{hfsr:08x}\nerror={}\n",
+        "backend=rust\nsdk_version={}\nboard={}\nfirmware_sha256={hash}\ninstruction_pacing={pacing}\nadc_timing={adc_timing}\nstatus={status}\nelapsed_ns={}\nfinal_pc=0x{:08x}\ncfsr=0x{cfsr:08x}\nhfsr=0x{hfsr:08x}\nerror={}\n",
         env!("CARGO_PKG_VERSION"),board.id(),machine.time_ns(),machine.registers()[15],failure.as_deref().unwrap_or("none")
     ))?;
     println!("Saved {}", directory.display());
