@@ -2,8 +2,9 @@
 use super::{fs, PathBuf, Result};
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io::Write,
+    path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
 use virtual_daisy::{
@@ -13,6 +14,27 @@ use virtual_daisy::{
 
 fn help() -> &'static str {
     "Usage: virtual-daisy demo --board rev5 --out results/demo\n       virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n         [--duration-ms 1000] [--max-steps 50000000] [--input audio.wav] [--resample-input] [--qspi flash.vdnor]\n         [--instruction-pacing modeled|one-cycle]\n\nRust only. No Renode or .NET installation is needed. Captures get a new subdirectory; earlier runs are preserved."
+}
+pub(super) fn parse_pacing(value: &OsStr) -> Result<InstructionPacing> {
+    match value.to_str() {
+        Some("modeled") => Ok(InstructionPacing::Modeled),
+        Some("one-cycle") => Ok(InstructionPacing::OneCycle),
+        _ => Err("instruction pacing must be modeled or one-cycle".into()),
+    }
+}
+
+pub(super) fn capture_directory(out: &Path) -> Result<PathBuf> {
+    fs::create_dir_all(out)?;
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+    let mut index = 0;
+    loop {
+        let directory = out.join(format!("{stamp}-{index:02}"));
+        match fs::create_dir(&directory) {
+            Ok(()) => return Ok(directory),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => index += 1,
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 pub fn run(args: &[OsString]) -> Result<()> {
     if args.iter().any(|s| s == "--help" || s == "-h") {
@@ -54,13 +76,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
             "--out" => out = Some(PathBuf::from(value)),
             "--input" => input = Some(PathBuf::from(value)),
             "--qspi" => qspi = Some(PathBuf::from(value)),
-            "--instruction-pacing" => {
-                pacing = match value.to_str() {
-                    Some("modeled") => InstructionPacing::Modeled,
-                    Some("one-cycle") => InstructionPacing::OneCycle,
-                    _ => return Err("instruction pacing must be modeled or one-cycle".into()),
-                };
-            }
+            "--instruction-pacing" => pacing = parse_pacing(value)?,
             "--duration-ms" => {
                 duration = value
                     .to_str()
@@ -150,17 +166,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
             failure = Some(format!("input is {input} Hz; firmware configured {:.6} Hz. Use --resample-input or provide input at the firmware rate",output.hz()));
         }
     }
-    fs::create_dir_all(&out)?;
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
-    let mut index = 0;
-    let directory = loop {
-        let p = out.join(format!("{stamp}-{index:02}"));
-        match fs::create_dir(&p) {
-            Ok(()) => break p,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => index += 1,
-            Err(e) => return Err(e.into()),
-        }
-    };
+    let directory = capture_directory(&out)?;
     fs::write(
         directory.join(if demo { "firmware.bin" } else { "firmware.elf" }),
         &image,

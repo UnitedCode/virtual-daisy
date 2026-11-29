@@ -1285,3 +1285,13 @@ clock to the counter and its compare channels. The earlier bridge left the
 channels at their platform startup frequency and produced different pin levels.
 The probe covers active-high PWM on those two pins. Center-aligned PWM, capture,
 trigger modes, and physical timing are outside this check.
+
+### Keyboard scenario replay (v0.2.71)
+
+The [Rust keyboard command](rust-host.md#replay-keyboard-keyboard) uses the
+Renode scenario CSV and writes the same checkpoint file formats. In the
+350 ms Rev7 replay the MIDI bytes match across the 36 startup bytes, the
+48-byte All Notes Off burst, and the nine control and note bytes. The first
+startup byte completes at 111.374 ms in Rust and 84.260 ms in Renode, so the
+startup bytes fall in different checkpoint windows. The two later windows
+agree on scan counts, 125 and 100. This replay uses one-cycle pacing.

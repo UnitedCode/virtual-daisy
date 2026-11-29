@@ -90,6 +90,8 @@ cargo run --release --locked -- keyboard /path/to/renode-runtime results/keyboar
   --elf /path/to/keyboard.elf --board rev7 /path/to/scenario.csv
 ```
 
+For the same scenario CSV without Renode, use [native keyboard replay](rust-host.md#replay-keyboard-keyboard).
+
 CSV actions are `at_ns,input,mux_index,channel,microvolts`, `at_ns,save,label`,
 and `at_ns,reset`. Indices are zero-based. Time is monotonic virtual nanoseconds.
 `reset` clears host observations only; it never changes guest state. ADC sources

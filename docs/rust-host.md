@@ -85,6 +85,36 @@ This explicitly acknowledges and records writes to one address. It is a recordin
 sink, not an SSD1306 display model. Replace its callback with the behavior your
 project needs. For example, the separate Synthphone app owns its OLED and keypad.
 
+## Replay Keyboard Keyboard
+
+Use the same Keyboard Keyboard ELF and scenario CSV as the Renode runner:
+
+```sh
+cargo run --release --locked -- keyboard-native \
+  --elf keyboard.elf --board rev7 --scenario actions.csv --out results/keyboard
+```
+
+```csv
+100000000,save,warmup
+100000000,reset
+130000000,input,10,7,2200000
+180000000,input,10,7,1650000
+250000000,save,early
+```
+
+Time is in virtual nanoseconds. `input` sets a zero-based mux and channel in
+microvolts. `save` names a checkpoint. `reset` clears the observed scans and
+completed MIDI bytes while the firmware keeps running.
+
+The result folder includes the input ELF and CSV, a fault report, and
+`keyboard.*.midi.csv` and `keyboard.*.keyboard.txt` for each checkpoint.
+Their MIDI and scan formats match the reference runner. Replay defaults to
+one-cycle instruction pacing. Pass `--instruction-pacing modeled` to compare the
+Rust timing model. Byte timestamps can differ between runtimes.
+
+Replay models the analog mux wiring and provides an I²C write sink for the OLED.
+The Renode command also collects firmware RTT logs.
+
 ## Audio and serial
 
 `input` queues stereo frames at the serial PCM boundary; no host microphone opens.

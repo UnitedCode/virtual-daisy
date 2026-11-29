@@ -5,6 +5,8 @@ use crate::uart::Transmitter;
 use std::{
     ffi::{c_char, CStr},
     fs,
+    io::{self, BufWriter, Write},
+    path::Path,
 };
 
 pub struct Carrier {
@@ -28,6 +30,38 @@ impl Default for Carrier {
     }
 }
 impl Carrier {
+    /// Clear host observations while retaining voltages and mux position.
+    pub fn clear_observations(&mut self) {
+        self.scans = 0;
+        self.max_gap_ns = 0;
+        self.gaps_over_2ms = 0;
+        self.last_scan_ns = None;
+    }
+
+    /// Write scan metrics and completed MIDI bytes in the reference format.
+    pub fn save_capture(
+        &self,
+        prefix: &Path,
+        now: u64,
+        midi: &[(u64, u8)],
+        instantaneous: bool,
+    ) -> io::Result<()> {
+        let mut stats_path = prefix.as_os_str().to_owned();
+        stats_path.push(".keyboard.txt");
+        let mut midi_path = prefix.as_os_str().to_owned();
+        midi_path.push(".midi.csv");
+        let mut bytes = BufWriter::new(fs::File::create(midi_path)?);
+        writeln!(bytes, "completed_ns,byte")?;
+        for (time, byte) in midi {
+            writeln!(bytes, "{time},{byte}")?;
+        }
+        bytes.flush()?;
+        fs::write(stats_path, format!(
+            "elapsed_ns={now}\nscans={}\nmax_scan_gap_ns={}\nscan_gaps_over_2ms={}\nmidi_bytes={}\ninstant_uart={instantaneous}\nhardware_equivalence=UNVERIFIED\nthermal_and_power_behavior=UNMODELED\n",
+            self.scans, self.max_gap_ns, self.gaps_over_2ms, midi.len()
+        ))
+    }
+
     pub fn set_input(
         &mut self,
         mux: usize,
@@ -245,15 +279,10 @@ pub unsafe extern "C" fn daisy_keyboard_save(
     let Ok(path) = CStr::from_ptr(path).to_str() else {
         return 1;
     };
-    let c = &session.carrier;
-    let stats=format!("elapsed_ns={now}\nscans={}\nmax_scan_gap_ns={}\nscan_gaps_over_2ms={}\nmidi_bytes={}\ninstant_uart={}\nhardware_equivalence=UNVERIFIED\nthermal_and_power_behavior=UNMODELED\n",c.scans,c.max_gap_ns,c.gaps_over_2ms,session.bytes.len(),session.instantaneous);
-    let mut bytes = String::from("completed_ns,byte\n");
-    for (t, b) in &session.bytes {
-        bytes += &format!("{t},{b}\n");
-    }
     u32::from(
-        fs::write(format!("{path}.keyboard.txt"), stats)
-            .and_then(|_| fs::write(format!("{path}.midi.csv"), bytes))
+        session
+            .carrier
+            .save_capture(Path::new(path), now, &session.bytes, session.instantaneous)
             .is_err(),
     )
 }
@@ -282,10 +311,7 @@ pub unsafe extern "C" fn daisy_keyboard_clear(s: *mut Session, now: u64) {
     let s = &mut *s;
     s.collect(now);
     s.bytes.clear();
-    s.carrier.scans = 0;
-    s.carrier.max_gap_ns = 0;
-    s.carrier.gaps_over_2ms = 0;
-    s.carrier.last_scan_ns = None;
+    s.carrier.clear_observations();
 }
 
 #[cfg(test)]
