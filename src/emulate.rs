@@ -15,7 +15,7 @@ use virtual_daisy::{
 const DEFAULT_STEPS_PER_MS: u64 = 600_000;
 
 fn help() -> &'static str {
-    "Usage: virtual-daisy demo --board rev5 --out results/demo\n       virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n         [--duration-ms 1000] [--max-steps N] [--input audio.wav] [--resample-input] [--qspi flash.vdnor]\n         [--instruction-pacing modeled|one-cycle] [--i2c-sink 1:0x3c] [--rtt] [--serial-in actions.csv] [--serial-in-timing wire|immediate]\n\nRust only. No Renode or .NET installation is needed. Captures get a new subdirectory; earlier runs are preserved."
+    "Usage: virtual-daisy demo --board rev5 --out results/demo\n       virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n         [--duration-ms 1000] [--max-steps N] [--input audio.wav] [--resample-input] [--qspi flash.vdnor]\n         [--instruction-pacing modeled|one-cycle] [--i2c-sink 1:0x3c] [--rtt] [--expect-rtt TEXT] [--serial-in actions.csv] [--serial-in-timing wire|immediate]\n\nRust only. No Renode or .NET installation is needed. Captures get a new subdirectory; earlier runs are preserved."
 }
 pub(super) fn parse_pacing(value: &OsStr) -> Result<InstructionPacing> {
     match value.to_str() {
@@ -56,6 +56,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut serial_immediate = false;
     let mut recorder = None;
     let mut capture_rtt = false;
+    let mut expected_rtt = None;
     let mut pacing = InstructionPacing::default();
     let mut i = 1;
     while i < args.len() {
@@ -86,6 +87,14 @@ pub fn run(args: &[OsString]) -> Result<()> {
             "--out" => out = Some(PathBuf::from(value)),
             "--input" => input = Some(PathBuf::from(value)),
             "--qspi" => qspi = Some(PathBuf::from(value)),
+            "--expect-rtt" => {
+                let text = value
+                    .to_str()
+                    .filter(|text| !text.is_empty())
+                    .ok_or("--expect-rtt requires a non-empty UTF-8 string")?;
+                expected_rtt = Some(text);
+                capture_rtt = true;
+            }
             "--serial-in" => serial_input = Some(PathBuf::from(value)),
             "--serial-in-timing" => {
                 serial_immediate = match value.to_str() {
@@ -187,9 +196,10 @@ pub fn run(args: &[OsString]) -> Result<()> {
         None
     };
     let directory = capture_directory(&out)?;
+    let rtt_path = directory.join("firmware.rtt");
     let mut rtt = if capture_rtt {
         Some(
-            Rtt::open(&image, &directory.join("firmware.rtt"))?
+            Rtt::open(&image, &rtt_path)?
                 .ok_or("RTT capture requires the firmware ELF's _SEGGER_RTT symbol")?,
         )
     } else {
@@ -238,6 +248,15 @@ pub fn run(args: &[OsString]) -> Result<()> {
     }
     audio.extend(machine.take_audio());
     serial.extend(machine.take_serial());
+    if let Some(marker) = expected_rtt.filter(|_| failure.is_none()) {
+        let log = fs::read(&rtt_path)?;
+        if !log
+            .windows(marker.len())
+            .any(|bytes| bytes == marker.as_bytes())
+        {
+            failure = Some(format!("RTT output never contained {marker:?}"));
+        }
+    }
     if failure.is_none() && demo && machine.read32(0x20000000)? != 0xda155eed {
         failure = Some("ARM demo did not write its completion marker".to_owned());
     }
@@ -284,7 +303,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
         "wire"
     };
     let report = format!(
-        "sdk_version={}\nstatus={}\naudio_boundary=serial\ninstruction_pacing={pacing}\nstep_budget={steps}\nrtt_capture={capture_rtt}\ni2c_writes={writes}\nserial_in_bytes={sent}\nserial_in_timing={serial_timing}\ninput_mode={}\ninput_source_hz={}\nsystem_resets={}\nqueued_input_frames={}\naudio_frames_generated={}\nsai_underruns={}\nsai_overruns={}\nmixed_sample_rates={}\n{report}error={}\n",
+        "sdk_version={}\nstatus={}\naudio_boundary=serial\ninstruction_pacing={pacing}\nstep_budget={steps}\nrtt_capture={capture_rtt}\nrtt_expectation={expected_rtt:?}\ni2c_writes={writes}\nserial_in_bytes={sent}\nserial_in_timing={serial_timing}\ninput_mode={}\ninput_source_hz={}\nsystem_resets={}\nqueued_input_frames={}\naudio_frames_generated={}\nsai_underruns={}\nsai_overruns={}\nmixed_sample_rates={}\n{report}error={}\n",
         env!("CARGO_PKG_VERSION"),
         if failure.is_none() {
             "completed"
