@@ -39,6 +39,8 @@ sample rate mid-capture, the runner saves its report and omits the WAV.
 The default duration is one virtual second. Use `--duration-ms 100` for a shorter
 run, or `--input recording.wav` to supply serial PCM input.
 Runs use virtual time; a capture can take longer than its audio duration.
+The step budget scales with duration. Use `--max-steps` to set your own limit.
+Long runs show progress in a terminal.
 Add `--resample-input` when the recording's rate differs from the firmware's
 SAI clock. The capture report records the input rate and interpolation mode.
 

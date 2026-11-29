@@ -3,7 +3,7 @@ use super::{fs, rtt::Rtt, serial_input, PathBuf, Result};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{OsStr, OsString},
-    io::Write,
+    io::{IsTerminal, Write},
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -12,8 +12,10 @@ use virtual_daisy::{
     machine::{I2cRecorder, InstructionPacing, Machine},
 };
 
+const DEFAULT_STEPS_PER_MS: u64 = 600_000;
+
 fn help() -> &'static str {
-    "Usage: virtual-daisy demo --board rev5 --out results/demo\n       virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n         [--duration-ms 1000] [--max-steps 50000000] [--input audio.wav] [--resample-input] [--qspi flash.vdnor]\n         [--instruction-pacing modeled|one-cycle] [--i2c-sink 1:0x3c] [--rtt] [--serial-in actions.csv] [--serial-in-timing wire|immediate]\n\nRust only. No Renode or .NET installation is needed. Captures get a new subdirectory; earlier runs are preserved."
+    "Usage: virtual-daisy demo --board rev5 --out results/demo\n       virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n         [--duration-ms 1000] [--max-steps N] [--input audio.wav] [--resample-input] [--qspi flash.vdnor]\n         [--instruction-pacing modeled|one-cycle] [--i2c-sink 1:0x3c] [--rtt] [--serial-in actions.csv] [--serial-in-timing wire|immediate]\n\nRust only. No Renode or .NET installation is needed. Captures get a new subdirectory; earlier runs are preserved."
 }
 pub(super) fn parse_pacing(value: &OsStr) -> Result<InstructionPacing> {
     match value.to_str() {
@@ -46,7 +48,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut board = None;
     let mut out = None;
     let mut duration = if demo { 10 } else { 1000 };
-    let mut steps = 50_000_000;
+    let mut steps = None;
     let mut input = None;
     let mut resample_input = false;
     let mut qspi = None;
@@ -113,19 +115,22 @@ pub fn run(args: &[OsString]) -> Result<()> {
                     .parse::<u64>()?
             }
             "--max-steps" => {
-                steps = value
-                    .to_str()
-                    .ok_or("step budget must be an integer")?
-                    .parse::<u64>()?
+                steps = Some(
+                    value
+                        .to_str()
+                        .ok_or("step budget must be an integer")?
+                        .parse::<u64>()?,
+                )
             }
             _ => return Err(format!("unknown option {option}\n{}", help()).into()),
         }
     }
     let board = board.ok_or_else(|| format!("choose --board rev4, rev5 or rev7\n{}", help()))?;
     let out = out.ok_or_else(|| format!("choose an --out directory\n{}", help()))?;
-    if !(1..=10_000).contains(&duration) || steps == 0 {
+    if !(1..=10_000).contains(&duration) || steps == Some(0) {
         return Err("duration must be 1..10000 ms and the step budget must be nonzero".into());
     }
+    let steps = steps.unwrap_or(duration * DEFAULT_STEPS_PER_MS);
     if demo && elf.is_some() {
         return Err("demo supplies its own ARM image; omit --elf".into());
     }
@@ -194,6 +199,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut serial = Vec::new();
     let mut failure = None;
     let mut sent = 0;
+    let show_progress = std::io::stderr().is_terminal();
     // Drain output throughout the run so long captures do not retain board FIFOs.
     'capture: for ms in 0..duration {
         while let Some(&(time, byte)) = incoming.front().filter(|&&(time, _)| time == ms) {
@@ -226,6 +232,9 @@ pub fn run(args: &[OsString]) -> Result<()> {
         }
         audio.extend(machine.take_audio());
         serial.extend(machine.take_serial());
+        if show_progress && (ms + 1).is_multiple_of(100) && ms + 1 < duration {
+            eprintln!("{} / {duration} virtual ms", ms + 1);
+        }
     }
     audio.extend(machine.take_audio());
     serial.extend(machine.take_serial());
@@ -275,7 +284,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
         "wire"
     };
     let report = format!(
-        "sdk_version={}\nstatus={}\naudio_boundary=serial\ninstruction_pacing={pacing}\nrtt_capture={capture_rtt}\ni2c_writes={writes}\nserial_in_bytes={sent}\nserial_in_timing={serial_timing}\ninput_mode={}\ninput_source_hz={}\nsystem_resets={}\nqueued_input_frames={}\naudio_frames_generated={}\nsai_underruns={}\nsai_overruns={}\nmixed_sample_rates={}\n{report}error={}\n",
+        "sdk_version={}\nstatus={}\naudio_boundary=serial\ninstruction_pacing={pacing}\nstep_budget={steps}\nrtt_capture={capture_rtt}\ni2c_writes={writes}\nserial_in_bytes={sent}\nserial_in_timing={serial_timing}\ninput_mode={}\ninput_source_hz={}\nsystem_resets={}\nqueued_input_frames={}\naudio_frames_generated={}\nsai_underruns={}\nsai_overruns={}\nmixed_sample_rates={}\n{report}error={}\n",
         env!("CARGO_PKG_VERSION"),
         if failure.is_none() {
             "completed"
