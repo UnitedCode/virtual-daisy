@@ -1105,3 +1105,12 @@ A 300-byte I²C1 write reaches the carrier at the original seven-bit address
 with all 300 bytes in order. `TCR` holds the transaction open across reloads.
 `TC` holds the bus busy in software-end mode and STOP releases it. See
 [RM0433, master transmitter and I2C_ISR](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf).
+
+### ADC regular data and overrun (v0.2.53)
+
+The Rust host clears EOC on a data-register read and keeps EOS and OVR
+available for software to acknowledge. Preserve mode reads the eight
+queued samples in order and discards conversions during a pending overrun.
+Overwrite mode keeps the newest result. Both ADCs can raise IRQ18.
+The MMIO test feeds fixed carrier voltages and checks the result sequence,
+overrun recovery, and RCC reset. See [RM0433, ADC regular conversion and overrun](https://www.st.com/resource/en/reference_manual/dm00314099-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32-bit-mcus-stmicroelectronics.pdf).
