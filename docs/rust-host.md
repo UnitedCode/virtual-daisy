@@ -117,12 +117,14 @@ when configuration changes are observed. These fields describe the model, not
 measured physical startup latency.
 
 `receive_serial` requires configured USART1 RX. Bytes arrive at the programmed
-baud rate, including FIFO limits and overrun. TX observations are timestamped at
-completion of the full 8N1 frame, rather than at the TDR write.
+baud rate, including FIFO limits and overrun. RX availability and TX capture
+use the end of each full frame.
 Consecutive frames keep fractional nanoseconds across queue refills. The
 runner rounds each cumulative deadline up to the next integer nanosecond.
 USART1 uses the selected RCC kernel clock for both transmit and receive.
 The Rust host supports PCLK2, PLL2Q, PLL3Q, HSI and CSI clock sources.
+The byte interface supports eight data bits without parity, oversampling by
+8 or 16, the USART prescaler, and all four stop-bit settings.
 
 Firmware can acknowledge the transmit-complete interrupt with `ICR.TCCF`.
 `RQR.RXFRQ` discards received bytes waiting in the FIFO. In FIFO mode,

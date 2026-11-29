@@ -1,4 +1,4 @@
-//! Baud-paced 8N1 transmitter. Times are virtual nanoseconds, not host time.
+//! Baud-paced byte transmitter driven by virtual time.
 use crate::clock::Rate;
 use std::collections::VecDeque;
 
@@ -25,11 +25,16 @@ impl FrameDeadline {
 }
 
 impl FramePeriod {
-    pub(crate) fn new(rate: Rate, divisor: u32) -> Result<Self, &'static str> {
-        if rate.numerator == 0 || rate.denominator == 0 || divisor < 16 {
-            return Err("invalid oversampling-16 UART clock/divisor");
+    pub(crate) fn from_half_bits(
+        rate: Rate,
+        clocks_per_bit: u32,
+        half_bits: u32,
+    ) -> Result<Self, &'static str> {
+        if rate.numerator == 0 || rate.denominator == 0 {
+            return Err("invalid UART kernel clock");
         }
-        let ns_numerator = (10_000_000_000u128 * u128::from(divisor))
+        let ns_numerator = 500_000_000u128 * u128::from(half_bits) * u128::from(clocks_per_bit);
+        let ns_numerator = ns_numerator
             .checked_mul(u128::from(rate.denominator))
             .ok_or("UART frame overflow")?;
         u64::try_from(ns_numerator.div_ceil(u128::from(rate.numerator)))
@@ -88,11 +93,19 @@ impl Transmitter {
         }
     }
     pub fn configure(&mut self, kernel_hz: u64, divisor: u32) -> Result<(), &'static str> {
-        self.configure_rate(Rate::new(kernel_hz, 1), divisor)
-    }
-    pub(crate) fn configure_rate(&mut self, rate: Rate, divisor: u32) -> Result<(), &'static str> {
-        self.period = Some(FramePeriod::new(rate, divisor)?);
+        if kernel_hz == 0 || divisor < 16 {
+            return Err("invalid oversampling-16 UART clock/divisor");
+        }
+        self.period = Some(FramePeriod::from_half_bits(
+            Rate::new(kernel_hz, 1),
+            divisor,
+            20,
+        )?);
         Ok(())
+    }
+    #[cfg(feature = "rust-host")]
+    pub(crate) fn set_period(&mut self, period: FramePeriod) {
+        self.period = Some(period);
     }
     pub fn ready(&mut self, now: u64) -> bool {
         self.advance(now);
