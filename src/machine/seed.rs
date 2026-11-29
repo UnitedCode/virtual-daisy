@@ -1,4 +1,5 @@
 use super::{
+    adc::Scan,
     exti::Exti,
     serial::Serial,
     timer::Timer,
@@ -62,15 +63,6 @@ struct Beat {
     ticket: Option<u64>,
     word: Option<u32>,
 }
-#[derive(Clone, Copy)]
-struct AdcConversion {
-    channel: u8,
-    scale: u32,
-    overwrite: bool,
-    sampling_done_at: u64,
-    conversion_done_at: u64,
-    sampled: Option<u32>,
-}
 type FetchAccess = (u32, Result<u16, Fault>);
 type Replay = (Vec<Access>, Vec<FetchAccess>);
 /// Physical Seed board state used by the Rust execution host.
@@ -92,7 +84,7 @@ pub struct Seed {
     i2c: [I2c; 2],
     adc: BTreeMap<u32, u32>,
     adc_results: [VecDeque<u32>; 2],
-    adc_conversions: [Option<AdcConversion>; 2],
+    adc_conversions: [Option<Scan>; 2],
     pub(super) carrier: Option<Box<dyn Carrier>>,
     carrier_masks: [u16; 11],
     pub(super) now: u64,
@@ -166,7 +158,7 @@ impl Seed {
             i2c: core::array::from_fn(|_| I2c::default()),
             adc: BTreeMap::new(),
             adc_results: Default::default(),
-            adc_conversions: [None; 2],
+            adc_conversions: [None, None],
             carrier: None,
             carrier_masks: [0; 11],
             now: 0,
@@ -268,7 +260,7 @@ impl Seed {
         self.i2c = core::array::from_fn(|_| I2c::default());
         self.adc.clear();
         self.adc_results = Default::default();
-        self.adc_conversions = [None; 2];
+        self.adc_conversions = [None, None];
         self.mux = [0; 16];
         self.beats = [None; 8];
         self.disables = [None; 8];
@@ -350,7 +342,7 @@ impl Seed {
         if offset == 0x80 && value & (1 << 5) != 0 {
             self.adc.clear();
             self.adc_results = Default::default();
-            self.adc_conversions = [None; 2];
+            self.adc_conversions = [None, None];
         }
         if offset == 0x90 {
             if value & 1 != 0 {
@@ -1232,25 +1224,20 @@ impl Seed {
         self.adc_conversions
             .iter()
             .flatten()
-            .map(|conversion| {
-                if conversion.sampled.is_some() {
-                    conversion.conversion_done_at
-                } else {
-                    conversion.sampling_done_at
-                }
-            })
+            .map(Scan::next_event)
             .min()
     }
-    fn sample_adc(&mut self, adc: usize, conversion: AdcConversion) -> Result<u32, &'static str> {
+    fn sample_adc(
+        &mut self,
+        adc: usize,
+        channel: u8,
+        scale: u32,
+        sample_at: u64,
+    ) -> Result<u32, &'static str> {
         let outputs = self.outputs()?;
         let microvolts = if let Some(carrier) = &mut self.carrier {
             carrier
-                .adc_input(
-                    (adc + 1) as u8,
-                    conversion.channel,
-                    &outputs,
-                    conversion.sampling_done_at,
-                )
+                .adc_input((adc + 1) as u8, channel, &outputs, sample_at)
                 .map_err(|_| "carrier ADC input failed")?
         } else {
             0
@@ -1258,43 +1245,42 @@ impl Seed {
         if microvolts > 3_300_000 {
             return Err("ADC input exceeds 3.3V");
         }
-        Ok((u64::from(microvolts) * u64::from(conversion.scale) / 3_300_000) as u32)
+        Ok((u64::from(microvolts) * u64::from(scale) / 3_300_000) as u32)
     }
     fn advance_adc(&mut self, ns: u64) -> Result<(), &'static str> {
         if self.adc_conversions.iter().all(Option::is_none) {
             return Ok(());
         }
-        let enabled = self.active(0x40022000);
+        if !self.active(0x40022000) {
+            for scan in self.adc_conversions.iter_mut().flatten() {
+                scan.pause(ns)?;
+            }
+            return Ok(());
+        }
         for adc in 0..self.adc_conversions.len() {
-            let Some(mut conversion) = self.adc_conversions[adc] else {
-                continue;
-            };
-            if !enabled {
-                conversion.sampling_done_at = conversion
-                    .sampling_done_at
-                    .checked_add(ns)
-                    .ok_or("ADC sampling deadline overflow")?;
-                conversion.conversion_done_at = conversion
-                    .conversion_done_at
-                    .checked_add(ns)
-                    .ok_or("ADC conversion deadline overflow")?;
-                self.adc_conversions[adc] = Some(conversion);
-                continue;
-            }
             let base = adc as u32 * 0x100;
-            if conversion.sampled.is_none() && self.now >= conversion.sampling_done_at {
-                conversion.sampled = Some(self.sample_adc(adc, conversion)?);
-                *self.adc.entry(base).or_default() |= 1 << 1; // EOSMP
-            }
-            if self.now >= conversion.conversion_done_at {
-                let value = conversion
-                    .sampled
-                    .expect("ADC sampling precedes conversion");
-                self.adc_store_result(base, value, conversion.overwrite);
-                *self.adc.entry(base + 8).or_default() &= !(1 << 2); // ADSTART
-                self.adc_conversions[adc] = None;
-            } else {
-                self.adc_conversions[adc] = Some(conversion);
+            while let Some(scan) = &self.adc_conversions[adc] {
+                if self.now < scan.next_event() {
+                    break;
+                }
+                let (channel, sample_at, result_at) = scan.timing();
+                if scan.sampled.is_none() {
+                    let value = self.sample_adc(adc, channel, scan.scale, sample_at)?;
+                    self.adc_conversions[adc].as_mut().unwrap().sampled = Some(value);
+                    *self.adc.entry(base).or_default() |= 1 << 1; // EOSMP
+                }
+                if self.now < result_at {
+                    break;
+                }
+                let scan = self.adc_conversions[adc].as_mut().unwrap();
+                let value = scan.sampled.expect("ADC sampling precedes conversion");
+                let overwrite = scan.overwrite;
+                let last = scan.finish_rank();
+                self.adc_store_result(base, value, overwrite, last);
+                if last {
+                    *self.adc.entry(base + 8).or_default() &= !(1 << 2); // ADSTART
+                    self.adc_conversions[adc] = None;
+                }
             }
         }
         Ok(())
@@ -1302,45 +1288,52 @@ impl Seed {
     fn adc_schedule(
         &self,
         base: u32,
-        channel: u8,
+        sequence: u32,
+        config: u32,
         resolution: u32,
-        overwrite: bool,
-    ) -> Result<AdcConversion, &'static str> {
+    ) -> Result<Scan, &'static str> {
         let rate = self
             .clock
             .clocks()
             .adc_rate(self.adc_register(0x308)?)?
             .filter(|rate| rate.numerator != 0)
             .ok_or("ADC kernel clock is stopped")?;
-        let sample_register = if channel < 10 { 0x14 } else { 0x18 };
-        let sample_code = self.adc_register(base + sample_register)? >> (3 * (channel % 10)) & 7;
-        // Store SMPR periods in half-clocks, including the half-clock
-        // resolution overhead in the datasheet's N/2 + 0.5 formula.
-        let sample_clocks = [3_u32, 5, 17, 33, 65, 129, 775, 1621][sample_code as usize];
-        let deadline = |half_clocks: u32| {
-            let ns = (u128::from(half_clocks) * u128::from(rate.denominator) * 1_000_000_000)
-                .div_ceil(2 * u128::from(rate.numerator));
-            u64::try_from(ns)
-                .ok()
-                .and_then(|ns| self.now.checked_add(ns))
-                .ok_or("ADC conversion deadline overflow")
-        };
-        Ok(AdcConversion {
-            channel,
-            scale: (1 << resolution) - 1,
-            overwrite,
-            sampling_done_at: deadline(sample_clocks)?,
-            conversion_done_at: deadline(sample_clocks + resolution + 1)?,
-            sampled: None,
-        })
+        let mut channels = [0; 16];
+        let len = ((sequence & 15) + 1) as usize;
+        if len > 1 && config & ((1 << 16) | 3) != 0 {
+            return Err("ADC scans require complete sequences and data register reads");
+        }
+        let sqr = [
+            sequence,
+            self.adc_register(base + 0x34)?,
+            self.adc_register(base + 0x38)?,
+            self.adc_register(base + 0x3c)?,
+        ];
+        for (index, channel) in channels[..len].iter_mut().enumerate() {
+            let slot = index + 1; // SQR1's first slot holds the sequence length.
+            *channel = ((sqr[slot / 5] >> (6 * (slot % 5))) & 31) as u8;
+        }
+        Scan::new(
+            self.now,
+            rate,
+            resolution,
+            config & (1 << 12) != 0,
+            &channels[..len],
+            [
+                self.adc_register(base + 0x14)?,
+                self.adc_register(base + 0x18)?,
+            ],
+        )
     }
-    fn adc_store_result(&mut self, base: u32, value: u32, overwrite: bool) {
+    fn adc_store_result(&mut self, base: u32, value: u32, overwrite: bool, last: bool) {
         const EOC: u32 = 1 << 2;
         const EOS: u32 = 1 << 3;
         const OVR: u32 = 1 << 4;
         let status = self.adc.entry(base).or_default();
         let results = &mut self.adc_results[(base / 0x100) as usize];
-        *status |= EOS;
+        if last {
+            *status |= EOS;
+        }
         if overwrite {
             if !results.is_empty() {
                 *status |= OVR;
@@ -1396,14 +1389,8 @@ impl Seed {
             if v & 4 != 0 {
                 let cfg = *self.adc.get(&(base + 0xc)).unwrap_or(&0);
                 let sequence = *self.adc.get(&(base + 0x30)).unwrap_or(&0);
-                if v & 1 == 0 || sequence & 15 != 0 || cfg & ((1 << 13) | (3 << 10)) != 0 {
-                    return Err(
-                        "ADC supports enabled single-ended single-channel software conversions",
-                    );
-                }
-                let channel = ((sequence >> 6) & 31) as u8;
-                if channel > 19 {
-                    return Err("ADC channel outside 0..19");
+                if v & 1 == 0 || cfg & ((1 << 13) | (3 << 10)) != 0 {
+                    return Err("ADC supports enabled single-ended software conversions");
                 }
                 let bits = match (cfg >> 2) & 7 {
                     0 => 16,
@@ -1413,8 +1400,7 @@ impl Seed {
                     4 => 8,
                     _ => return Err("unsupported ADC resolution"),
                 };
-                self.adc_conversions[adc] =
-                    Some(self.adc_schedule(base, channel, bits, cfg & (1 << 12) != 0)?);
+                self.adc_conversions[adc] = Some(self.adc_schedule(base, sequence, cfg, bits)?);
             }
         }
         self.adc.insert(o, v);

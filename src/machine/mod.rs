@@ -2,6 +2,7 @@
 //!
 //! The machine owns the CPU and physical board. Carrier hardware (keypads,
 //! displays and controls) belongs to the caller and attaches through `Carrier`.
+mod adc;
 mod exti;
 mod image;
 mod input;

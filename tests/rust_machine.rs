@@ -543,6 +543,87 @@ fn adc_results_preserve_fifo_order_and_signal_overrun_on_the_shared_irq() {
 }
 
 #[test]
+fn adc_scan_samples_all_regular_ranks_and_ends_only_after_the_last_result() {
+    use std::{cell::RefCell, rc::Rc};
+    use virtual_daisy::machine::{Carrier, Error};
+
+    type Samples = Rc<RefCell<Vec<(u8, u64)>>>;
+    struct Sensor(Samples);
+    impl Carrier for Sensor {
+        fn adc_input(
+            &mut self,
+            adc: u8,
+            channel: u8,
+            _outputs: &[u16; 11],
+            now: u64,
+        ) -> Result<u32, Error> {
+            assert_eq!(adc, 2);
+            self.0.borrow_mut().push((channel, now));
+            Ok(u32::from(channel) * 110_000)
+        }
+    }
+
+    const ADC2: u32 = 0x40022100;
+    const CR: u32 = ADC2 + 8;
+    const POWER: u32 = (1 << 28) | 1;
+    const ADSTART: u32 = 1 << 2;
+    const EOC: u32 = 1 << 2;
+    const EOS: u32 = 1 << 3;
+    const OVR: u32 = 1 << 4;
+    let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
+    let samples = Samples::default();
+    m.attach(Box::new(Sensor(samples.clone())));
+    m.write32(0x580244d8, 1 << 5).unwrap();
+    m.write32(0x58024458, 2 << 16).unwrap(); // ADCSEL=per_ck=64 MHz.
+    m.write32(0x40022308, 1 << 18).unwrap(); // PRESC=/2, rev V also divides by two.
+    m.write32(ADC2 + 0xc, 1 << 2).unwrap(); // 14-bit.
+    m.write32(ADC2 + 0x18, 1 << 27).unwrap(); // Channel 19 uses 2.5 sample clocks.
+    m.write32(
+        ADC2 + 0x30,
+        15 | (1 << 6) | (5 << 12) | (3 << 18) | (7 << 24),
+    )
+    .unwrap();
+    m.write32(
+        ADC2 + 0x34,
+        9 | (11 << 6) | (13 << 12) | (15 << 18) | (17 << 24),
+    )
+    .unwrap();
+    m.write32(
+        ADC2 + 0x38,
+        16 | (14 << 6) | (12 << 12) | (10 << 18) | (8 << 24),
+    )
+    .unwrap();
+    m.write32(ADC2 + 0x3c, 6 | (19 << 6)).unwrap();
+    m.write32(CR, POWER).unwrap();
+    let start = m.time_ns();
+    m.write32(CR, POWER | ADSTART).unwrap();
+
+    let channels = [1, 5, 3, 7, 9, 11, 13, 15, 17, 16, 14, 12, 10, 8, 6, 19];
+    for (index, channel) in channels.into_iter().enumerate() {
+        let last = index == 15;
+        let end = ((index as u64 + 1) * 1125 + if last { 125 } else { 0 }).div_ceil(2);
+        m.run_until(start + end + 40, 50_000).unwrap();
+        let flags = if last { EOC | EOS } else { EOC };
+        assert_eq!(m.read32(ADC2).unwrap() & (EOC | EOS | OVR), flags);
+        assert_eq!(
+            m.read32(CR).unwrap() & ADSTART,
+            if last { 0 } else { ADSTART }
+        );
+        assert_eq!(
+            m.read32(ADC2 + 0x40).unwrap(),
+            u32::from(channel) * 16_383 / 30
+        );
+    }
+    let mut expected: Vec<_> = channels[..15]
+        .iter()
+        .enumerate()
+        .map(|(index, &channel)| (channel, start + (index as u64 * 2250 + 375).div_ceil(4)))
+        .collect();
+    expected.push((19, start + 8_594));
+    assert_eq!(*samples.borrow(), expected);
+}
+
+#[test]
 fn adc_software_conversion_samples_before_completing() {
     use std::{cell::RefCell, rc::Rc};
     use virtual_daisy::machine::{Carrier, Error};
