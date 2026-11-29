@@ -18,6 +18,8 @@ mod long_multiply_probe;
 mod psr_probe;
 #[path = "../cpu/fixtures/saturation_probe.rs"]
 mod saturation_probe;
+#[path = "../src/tim2_pwm_probe.rs"]
+mod tim2_pwm_probe;
 #[path = "../src/unprivileged_probe.rs"]
 mod unprivileged_probe;
 
@@ -134,6 +136,28 @@ fn old_reference_unsigned_exchange_flags_fail_the_register_gate() {
         saturation_probe::check(bytes).unwrap_err(),
         "ARM saturation failed at case 31 opcode 0xfaa2f040 register 14 actual 0xa8000000"
     );
+}
+
+#[test]
+#[ignore = "requires rustup target add thumbv7em-none-eabihf"]
+fn tim2_pwm_guest_matches_peripheral_and_pin_levels_across_clock_changes() {
+    let (directory, image) = guest("tim2_pwm");
+    let mut machine = Machine::from_elf_at(Board::Rev5, &image, 0x6000).unwrap();
+    machine.run_until(2_000_000, 200_000).unwrap();
+    let data: Vec<_> = (0..tim2_pwm_probe::WORDS as u32)
+        .flat_map(|i| {
+            machine
+                .read32(tim2_pwm_probe::ADDRESS + i * 4)
+                .unwrap()
+                .to_le_bytes()
+        })
+        .collect();
+    tim2_pwm_probe::check(&data).unwrap();
+    if let Some(path) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
+        let reference = fs::read(PathBuf::from(path).join("tim2-pwm.tim2-pwm.bin")).unwrap();
+        assert_eq!(data, reference);
+    }
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

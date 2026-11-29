@@ -30,6 +30,7 @@ mod settings_probe;
 mod source_archive;
 mod storage_probe;
 mod systick_probe;
+mod tim2_pwm_probe;
 mod transition_probe;
 mod unprivileged_probe;
 mod vector_probe;
@@ -180,6 +181,7 @@ impl Host<'_> {
             ".unprivileged.txt",
             ".instruction-clock.bin",
             ".instruction-clock.txt",
+            ".tim2-pwm.bin",
             ".half.bin",
             ".half-site.bin",
             ".half.txt",
@@ -316,6 +318,7 @@ impl Host<'_> {
             "instruction-clock",
             "instruction-clock-control",
             "instruction-clock-coarse-control",
+            "tim2-pwm",
             "half",
             "half-double-control",
             "fixed",
@@ -510,6 +513,13 @@ fn cpu_checks(host: &Host<'_>, tone: &Path) -> Result<()> {
         grade::artifact(&broken, ".half.txt"),
         "legacy_double_undefined_decode=caught\n",
     )?;
+    guest::prepare(
+        host.directory,
+        "tim2_pwm",
+        include_str!("../guests/tim2_pwm.rs"),
+    )?;
+    let pwm = host.boot("tim2-pwm", tone, "tim2-pwm")?;
+    tim2_pwm_probe::check(&fs::read(grade::artifact(&pwm, ".tim2-pwm.bin"))?)?;
     guest::prepare(
         host.directory,
         "instruction_clock",
@@ -1038,6 +1048,7 @@ fn run(
             "ARM WFE/WFI event behavior across nine sleep checkpoints: passed\n",
             "ARM fixed conversions across 960 register cases: passed\n",
             "ARM half conversions across 6,144 register pairs: passed\n",
+            "TIM2 PWM pin levels before and after an HSI clock change: passed\n",
             "ARM SAI FIFO/mute IRQ87 and SDRAM rows/read-ahead/refresh IRQ48: passed\n",
             "CPU faults/FPU, QSPI/FLASH errors, DMA, mapped fetch and exception frames: passed\n",
             "All required negative controls: caught\n",

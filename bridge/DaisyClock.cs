@@ -1,11 +1,13 @@
 // Renode clock/registration adapters. Divider arithmetic and CYCCNT live in Rust.
 using System;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Collections.Generic;
 using Antmicro.Renode.Core;
 using Antmicro.Renode.Core.Structure;
 using Antmicro.Renode.Peripherals;
 using Antmicro.Renode.Peripherals.Bus;
+using Antmicro.Renode.Peripherals.Timers;
 
 namespace Antmicro.Renode.Peripherals.Miscellaneous
 {
@@ -72,7 +74,8 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             // The Rust RCC state starts with the AHB3 clock gate disabled.
             if(name=="FMC") machine.SystemBus.SetPeripheralEnabled(peripheral,false);
             uint group=name is "TIM2" or "TIM3" or "TIM4" or "TIM5" or "TIM6" or "TIM7" or "TIM12" or "TIM13" or "TIM14" ? 6U : name is "TIM1" or "TIM8" or "TIM15" or "TIM16" or "TIM17" ? 7U : 0U;
-            if(group!=0 && peripheral is IHasFrequency) timers.Add(peripheral,group);
+            if(group!=0 && peripheral is IHasFrequency counter)
+                timers.Add(peripheral,(group,TimerClocks(counter)));
             if(peripheral is IDaisyKernelClockSink sink) { clockSinks.Add(sink);sink.RefreshClock(); }
         }
         public void Unregister(IPeripheral peripheral) { original.Unregister(peripheral); timers.Remove(peripheral);if(peripheral is IDaisyKernelClockSink sink) clockSinks.Remove(sink); }
@@ -84,8 +87,29 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             if(core==ulong.MaxValue) throw new InvalidOperationException("Invalid core clock");
             if(core!=0 && systick!=null) systick.Frequency=core;
             if(core!=0) coreClock?.Invoke(core);
-            foreach(var timer in timers) { ulong hz=domain(native.State,timer.Value); if(hz==ulong.MaxValue) throw new InvalidOperationException("Invalid timer clock"); if(hz!=0) ((IHasFrequency)timer.Key).Frequency=hz; }
+            foreach(var timer in timers.Values) {
+                ulong hz=domain(native.State,timer.Domain);
+                if(hz==ulong.MaxValue) throw new InvalidOperationException("Invalid timer clock");
+                if(hz!=0) foreach(var clock in timer.Clocks) clock.Frequency=hz;
+            }
             foreach(var sink in clockSinks) sink.RefreshClock();
+        }
+        private static IHasFrequency[] TimerClocks(IHasFrequency counter) {
+            if(!(counter is STM32_Timer)) return new[]{counter};
+            // Pinned Renode only changes the parent LimitTimer frequency.
+            // Its capture/compare LimitTimers share the same kernel clock.
+            var channels=typeof(STM32_Timer).GetField("channels",BindingFlags.Instance|BindingFlags.NonPublic);
+            if(!(channels?.GetValue(counter) is Array states))
+                throw new InvalidOperationException("Pinned STM32 timer channel layout changed");
+            var clocks=new IHasFrequency[states.Length+1];
+            clocks[0]=counter;
+            for(int i=0;i<states.Length;i++) {
+                var channel=states.GetValue(i);
+                if(!(channel?.GetType().GetField("Timer")?.GetValue(channel) is IHasFrequency clock))
+                    throw new InvalidOperationException("Pinned STM32 compare timer layout changed");
+                clocks[i+1]=clock;
+            }
+            return clocks;
         }
         public void Reset() { lock(sync) { original.Reset(); native.Reset();PropagateClocks(); } }
         public long Size => 0x400;
@@ -100,7 +124,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         private readonly DomainNative domain;
         private readonly IHasDivisibleFrequency systick;
         private Action<ulong> coreClock;
-        private readonly Dictionary<IPeripheral,uint> timers=new Dictionary<IPeripheral,uint>();
+        private readonly Dictionary<IPeripheral,(uint Domain,IHasFrequency[] Clocks)> timers=new Dictionary<IPeripheral,(uint,IHasFrequency[])>();
         private readonly HashSet<IDaisyKernelClockSink> clockSinks=new HashSet<IDaisyKernelClockSink>();
         private readonly DwtNative dwt;
         private readonly SaveNative save;
