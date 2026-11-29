@@ -714,7 +714,7 @@ impl Seed {
     }
     fn write(&mut self, a: u32, w: usize, v: u32, cpu: bool) -> Result<(), &'static str> {
         if self.functional
-            && ((0x52002000..0x52002200).contains(&a)
+            && ((0x52002004..0x52002200).contains(&a)
                 || (0x40020010..0x400200d0).contains(&a)
                     && (a - 0x40020010).is_multiple_of(0x18)
                     && v & 1 != 0)
