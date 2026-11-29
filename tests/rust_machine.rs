@@ -495,6 +495,32 @@ fn serial_completion_acknowledges_irq_and_flushes_only_buffered_data() {
 }
 
 #[test]
+fn serial_clock_selection_paces_tx_and_rx_independently_of_apb2() {
+    const USART1: u32 = 0x40011000;
+    const RCC: u32 = 0x58024400;
+    const RXNE: u32 = 1 << 5;
+    let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
+    m.write32(RCC + 0x1c, 4 << 8).unwrap(); // PCLK2 = HCLK / 2.
+    m.write32(RCC + 0xf0, 1 << 4).unwrap(); // USART1 enable.
+    m.write32(USART1 + 0xc, 2048).unwrap();
+    m.write32(USART1, 13).unwrap(); // UE, RE and TE.
+
+    for (source, frame_ns) in [(3 << 3, 320_000), (0, 640_000)] {
+        m.write32(RCC + 0x54, source).unwrap();
+        let start = m.time_ns();
+        m.write32(USART1 + 0x28, 0x90).unwrap();
+        m.receive_serial(&[0x45]).unwrap();
+        m.run_until(start + frame_ns - 1000, 500_000).unwrap();
+        assert!(m.take_serial().is_empty());
+        assert_eq!(m.read32(USART1 + 0x1c).unwrap() & RXNE, 0);
+        m.run_until(start + frame_ns, 500_000).unwrap();
+        m.step().unwrap();
+        assert_eq!(m.take_serial(), vec![(start + frame_ns, 0x90)]);
+        assert_eq!(m.read32(USART1 + 0x24).unwrap(), 0x45);
+    }
+}
+
+#[test]
 fn serial_frames_are_baud_paced_and_rx_overrun_does_not_invent_bytes() {
     let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
     m.write32(0x580244f0, 1 << 4).unwrap();

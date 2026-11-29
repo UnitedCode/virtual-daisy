@@ -25,7 +25,7 @@ development. Pin the Git revision or a release tag in shared projects:
 
 ```toml
 [dependencies]
-virtual-daisy = { git = "https://github.com/UnitedCode/virtual-daisy", tag = "v0.2.58" }
+virtual-daisy = { git = "https://github.com/UnitedCode/virtual-daisy", tag = "v0.2.59" }
 ```
 
 `rust-host` is enabled by default. Projects using only the peripheral models or
@@ -113,6 +113,8 @@ baud rate, including FIFO limits and overrun. TX observations are timestamped at
 completion of the full 8N1 frame, rather than at the TDR write.
 Consecutive frames keep fractional nanoseconds across queue refills. The
 runner rounds each cumulative deadline up to the next integer nanosecond.
+USART1 uses the selected RCC kernel clock for both transmit and receive.
+The Rust host supports PCLK2, PLL2Q, PLL3Q, HSI and CSI clock sources.
 
 Firmware can acknowledge the transmit-complete interrupt with `ICR.TCCF`.
 `RQR.RXFRQ` discards received bytes waiting in the FIFO. In FIFO mode,

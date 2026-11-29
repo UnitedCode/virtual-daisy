@@ -1,4 +1,5 @@
 //! Baud-paced 8N1 transmitter. Times are virtual nanoseconds, not host time.
+use crate::clock::Rate;
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy)]
@@ -24,16 +25,18 @@ impl FrameDeadline {
 }
 
 impl FramePeriod {
-    pub(crate) fn new(kernel_hz: u64, divisor: u32) -> Result<Self, &'static str> {
-        if kernel_hz == 0 || divisor < 16 {
+    pub(crate) fn new(rate: Rate, divisor: u32) -> Result<Self, &'static str> {
+        if rate.numerator == 0 || rate.denominator == 0 || divisor < 16 {
             return Err("invalid oversampling-16 UART clock/divisor");
         }
-        let ns_numerator = 10_000_000_000u128 * u128::from(divisor);
-        u64::try_from(ns_numerator.div_ceil(u128::from(kernel_hz)))
+        let ns_numerator = (10_000_000_000u128 * u128::from(divisor))
+            .checked_mul(u128::from(rate.denominator))
+            .ok_or("UART frame overflow")?;
+        u64::try_from(ns_numerator.div_ceil(u128::from(rate.numerator)))
             .map_err(|_| "UART frame overflow")?;
         Ok(Self {
             ns_numerator,
-            denominator: kernel_hz,
+            denominator: rate.numerator,
         })
     }
 
@@ -85,7 +88,10 @@ impl Transmitter {
         }
     }
     pub fn configure(&mut self, kernel_hz: u64, divisor: u32) -> Result<(), &'static str> {
-        self.period = Some(FramePeriod::new(kernel_hz, divisor)?);
+        self.configure_rate(Rate::new(kernel_hz, 1), divisor)
+    }
+    pub(crate) fn configure_rate(&mut self, rate: Rate, divisor: u32) -> Result<(), &'static str> {
+        self.period = Some(FramePeriod::new(rate, divisor)?);
         Ok(())
     }
     pub fn ready(&mut self, now: u64) -> bool {

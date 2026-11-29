@@ -526,8 +526,20 @@ impl Seed {
         self.gpio[port as usize].drive_pin(u32::from(pin), high)
     }
     pub(super) fn receive_serial(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
-        self.serial
-            .receive(bytes, self.now, self.clock.domain_hz(3)? as u64)
+        let rate = self
+            .clock
+            .clocks()
+            .usart1_rate()?
+            .ok_or("USART1 kernel clock is stopped")?;
+        self.serial.receive(bytes, self.now, rate)
+    }
+    fn write_serial(&mut self, offset: u32, value: u32) -> Result<(), &'static str> {
+        let rate = if offset == 0x28 {
+            self.clock.clocks().usart1_rate()?
+        } else {
+            None
+        };
+        self.serial.write(offset, value, self.now, rate)
     }
     pub(super) fn take_serial(&mut self) -> Vec<(u64, u8)> {
         let mut output = std::mem::take(&mut self.serial_output);
@@ -704,12 +716,7 @@ impl Seed {
         }
         // TDR accepts the same byte/halfword accesses used by embedded-hal's serial Tx.
         if (w == 1 || w == 2) && a == 0x40011028 {
-            return self.serial.write(
-                0x28,
-                v & if w == 1 { 0xff } else { 0xffff },
-                self.now,
-                self.clock.domain_hz(3)? as u64,
-            );
+            return self.write_serial(0x28, v & if w == 1 { 0xff } else { 0xffff });
         }
         if w != 4 && !(0x52005000..0x52005034).contains(&a) {
             return Err("unsupported peripheral access width");
@@ -742,10 +749,7 @@ impl Seed {
             0x51000000..=0x510fffff => {
                 self.memory.fabric.axi.write(u64::from(a - 0x51000000), v)?
             }
-            0x40011000..=0x4001102c => {
-                self.serial
-                    .write(a - 0x40011000, v, self.now, self.clock.domain_hz(3)? as u64)?
-            }
+            0x40011000..=0x4001102c => self.write_serial(a - 0x40011000, v)?,
             0x40000000..=0x40000050 => self.timer.write(a - 0x40000000, v)?,
             0x40020800..=0x4002083f => {
                 if v & !127 != 0 {
