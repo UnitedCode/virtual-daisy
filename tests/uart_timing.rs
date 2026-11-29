@@ -36,3 +36,22 @@ fn transmission_remains_paced_after_an_hour_without_timer_wrap() {
     assert!(!uart.complete(hour + 1_319_999));
     assert!(uart.complete(hour + 1_320_000));
 }
+
+#[test]
+fn a_contiguous_burst_rounds_accumulated_frame_time() {
+    let mut uart = Transmitter::new(16);
+    uart.configure(64_000_000, 17).unwrap(); // 2,656.25 ns per frame.
+    for byte in 0..4 {
+        uart.write(byte, 0).unwrap();
+    }
+    assert!(!uart.complete(10_624));
+    assert_eq!(
+        uart.take_completed(),
+        vec![(2_657, 0), (5_313, 1), (7_969, 2)]
+    );
+    assert!(uart.complete(10_625));
+    assert_eq!(uart.take_completed(), vec![(10_625, 3)]);
+
+    uart.write(4, 20_000).unwrap(); // A new burst starts at the new time.
+    assert_eq!(uart.next_completion(), Some(22_657));
+}

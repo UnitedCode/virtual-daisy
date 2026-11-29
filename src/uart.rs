@@ -1,10 +1,77 @@
 //! Baud-paced 8N1 transmitter. Times are virtual nanoseconds, not host time.
 use std::collections::VecDeque;
 
+#[derive(Clone, Copy)]
+pub(crate) struct FramePeriod {
+    ns_numerator: u128,
+    denominator: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FrameDeadline {
+    pub(crate) ns: u64,
+    remainder: u64,
+    denominator: u64,
+}
+
+impl FrameDeadline {
+    pub(crate) fn at(ns: u64) -> Self {
+        Self {
+            ns,
+            ..Self::default()
+        }
+    }
+}
+
+impl FramePeriod {
+    pub(crate) fn new(kernel_hz: u64, divisor: u32) -> Result<Self, &'static str> {
+        if kernel_hz == 0 || divisor < 16 {
+            return Err("invalid oversampling-16 UART clock/divisor");
+        }
+        let ns_numerator = 10_000_000_000u128 * u128::from(divisor);
+        u64::try_from(ns_numerator.div_ceil(u128::from(kernel_hz)))
+            .map_err(|_| "UART frame overflow")?;
+        Ok(Self {
+            ns_numerator,
+            denominator: kernel_hz,
+        })
+    }
+
+    pub(crate) fn end_after(
+        self,
+        previous: FrameDeadline,
+        frames: usize,
+    ) -> Result<FrameDeadline, &'static str> {
+        let remainder = if previous.denominator == self.denominator {
+            previous.remainder
+        } else {
+            0
+        };
+        let elapsed = self
+            .ns_numerator
+            .checked_mul(frames as u128)
+            .and_then(|ns| ns.checked_add(u128::from(remainder)))
+            .ok_or("UART deadline overflow")?;
+        let denominator = u128::from(self.denominator);
+        // The previous published deadline already includes its fractional
+        // ceiling. Remove that ceiling before rounding the new deadline.
+        let delta = elapsed.div_ceil(denominator) - u128::from(remainder != 0);
+        let ns = u64::try_from(delta)
+            .ok()
+            .and_then(|delta| previous.ns.checked_add(delta))
+            .ok_or("UART deadline overflow")?;
+        Ok(FrameDeadline {
+            ns,
+            remainder: (elapsed % denominator) as u64,
+            denominator: self.denominator,
+        })
+    }
+}
+
 pub struct Transmitter {
     capacity: usize,
-    frame_ns: u64,
-    pending: VecDeque<(u64, u8)>,
+    period: Option<FramePeriod>,
+    pending: VecDeque<(FrameDeadline, u8)>,
     completed: Vec<(u64, u8)>,
 }
 impl Transmitter {
@@ -12,17 +79,13 @@ impl Transmitter {
         assert!(capacity > 0);
         Self {
             capacity,
-            frame_ns: 0,
+            period: None,
             pending: VecDeque::new(),
             completed: Vec::new(),
         }
     }
     pub fn configure(&mut self, kernel_hz: u64, divisor: u32) -> Result<(), &'static str> {
-        if kernel_hz == 0 || divisor < 16 {
-            return Err("invalid oversampling-16 UART clock/divisor");
-        }
-        let frame = (10_000_000_000u128 * u128::from(divisor)).div_ceil(u128::from(kernel_hz));
-        self.frame_ns = u64::try_from(frame).map_err(|_| "UART frame overflow")?;
+        self.period = Some(FramePeriod::new(kernel_hz, divisor)?);
         Ok(())
     }
     pub fn ready(&mut self, now: u64) -> bool {
@@ -48,24 +111,18 @@ impl Transmitter {
         self.capacity = capacity;
     }
     pub fn write(&mut self, byte: u8, now: u64) -> Result<(), &'static str> {
-        if self.frame_ns == 0 {
-            return Err("UART clock not configured");
-        }
+        let period = self.period.ok_or("UART clock not configured")?;
         if !self.ready(now) {
             return Err("UART transmit FIFO full");
         }
-        let start = self.pending.back().map(|v| v.0).unwrap_or(now);
-        self.pending.push_back((
-            start
-                .checked_add(self.frame_ns)
-                .ok_or("UART deadline overflow")?,
-            byte,
-        ));
+        let start = self.pending.back().map_or(FrameDeadline::at(now), |v| v.0);
+        self.pending.push_back((period.end_after(start, 1)?, byte));
         Ok(())
     }
     fn advance(&mut self, now: u64) {
-        while self.pending.front().is_some_and(|v| v.0 <= now) {
-            self.completed.push(self.pending.pop_front().unwrap());
+        while self.pending.front().is_some_and(|v| v.0.ns <= now) {
+            let (deadline, byte) = self.pending.pop_front().unwrap();
+            self.completed.push((deadline.ns, byte));
         }
     }
     pub fn take_completed(&mut self) -> Vec<(u64, u8)> {
@@ -73,6 +130,6 @@ impl Transmitter {
     }
     /// Absolute virtual time when the next transmitted frame completes.
     pub fn next_completion(&self) -> Option<u64> {
-        self.pending.front().map(|v| v.0)
+        self.pending.front().map(|v| v.0.ns)
     }
 }
