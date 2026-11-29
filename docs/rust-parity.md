@@ -1265,3 +1265,10 @@ Compare matches can wake firmware on the way down. The test covers exact
 deadlines around a compare and underflow, followed by a batched advance
 across repeated down-counting periods.
 [RM0433, TIM2 edge-aligned down-counting](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)
+
+### Core clock switch phase (v0.2.69)
+
+The Rust board scheduler keeps its fractional nanosecond across RCC core-rate
+changes, using the same phase conversion as the Renode CPU adapter. The test
+checks one cycle at 64 MHz followed by one at HSI/4 against the adapter's clock
+accumulator. Both report 78 ns. The earlier Rust scheduler reported 77 ns.

@@ -773,8 +773,12 @@ impl Seed {
                     .core_rate()?
                     .ok_or("core clock stopped")?;
                 if rate != self.rate {
+                    self.fraction = crate::cpu_progress::rescale_phase(
+                        self.fraction,
+                        self.rate.numerator,
+                        rate.numerator,
+                    );
                     self.rate = rate;
-                    self.fraction = 0;
                 }
                 self.sync_memory()?;
             }
@@ -1815,6 +1819,20 @@ mod fetch_word_tests {
 #[cfg(test)]
 mod clock_deadline_tests {
     use super::*;
+    #[test]
+    fn switching_the_rcc_core_rate_preserves_the_reported_nanosecond_phase() {
+        let mut seed = Seed::new(Board::Rev5).unwrap();
+        let mut reference = crate::cpu_progress::CpuProgress::default();
+        seed.synchronize(1).unwrap();
+        let first = reference.advance(1, 64).unwrap();
+        assert_eq!(seed.now, first);
+        seed.host_write(0x58024400, 4, 1 | (2 << 3)).unwrap(); // HSI / 4.
+        assert_eq!(seed.rate, Rate::new(16_000_000, 1));
+        seed.synchronize(2).unwrap();
+        let expected = first + reference.advance(1, 16).unwrap();
+        assert_eq!(seed.now, expected);
+    }
+
     #[test]
     fn wait_budget_selects_the_first_core_edge_reaching_the_deadline() {
         let mut seed = Seed::new(Board::Rev5).unwrap();
