@@ -1158,3 +1158,12 @@ at 16 MHz. This models the nominal clocks from ADSTART and omits analog
 settling and trigger resynchronization latency.
 [RM0433, ADC clocks and SMPR](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743-753-and-stm32h750-value-line-advanced-armbased-32-bit-mcus-stmicroelectronics.pdf)
 [STM32H750 datasheet, ADC characteristics](https://www.st.com/resource/en/datasheet/stm32h750xb.pdf)
+
+### USART1 kernel clock (v0.2.59)
+
+USART1 uses USART16SEL for its frame rate. A test leaves PCLK2 at 32 MHz,
+selects the 64 MHz HSI kernel clock and observes 320,000 ns transmit and
+receive frames at BRR=2048. Selecting PCLK2 gives 640,000 ns with the same
+divisor. PLL2Q and PLL3Q keep their rational frequency through the frame
+scheduler. External LSE clocking remains unmodeled.
+[RM0433, USART16SEL and Figure 53](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32-bit-mcus-stmicroelectronics.pdf)

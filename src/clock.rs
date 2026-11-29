@@ -296,6 +296,18 @@ impl ClockTree {
         // An additional /2 applies to the analog ADC clock in silicon rev V.
         Ok(clock.map(|rate| rate.divided(divider * 2)))
     }
+    #[cfg(feature = "rust-host")]
+    pub(crate) fn usart1_rate(&self) -> Result<Option<Rate>, &'static str> {
+        match (self.read(0x54) >> 3) & 7 {
+            0 => self.domain_rate(3),
+            1 => self.pll(1, 1),
+            2 => self.pll(2, 1),
+            3 if self.read(0) & 3 != 0 => Ok(Some(Rate::new(self.hsi(), 1))),
+            4 if self.read(0) & ((1 << 7) | (1 << 9)) != 0 => Ok(Some(Rate::new(4_000_000, 1))),
+            5 => Err("USART1 LSE clock is unsupported"),
+            _ => Ok(None),
+        }
+    }
     pub fn sample_rate(&self, cr1: u32, frcr: u32) -> Result<Rate, &'static str> {
         let kernel = match self.read(0x50) & 7 {
             0 => self.pll(0, 1)?,

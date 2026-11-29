@@ -1,4 +1,7 @@
-use crate::uart::{FrameDeadline, FramePeriod, Transmitter};
+use crate::{
+    clock::Rate,
+    uart::{FrameDeadline, FramePeriod, Transmitter},
+};
 use std::collections::VecDeque;
 
 const TC: u32 = 1 << 6;
@@ -71,8 +74,8 @@ impl Serial {
             self.regs[7] |= TC;
         }
     }
-    pub fn receive(&mut self, bytes: &[u8], now: u64, hz: u64) -> Result<(), &'static str> {
-        let period = FramePeriod::new(hz, self.divisor()?)?;
+    pub fn receive(&mut self, bytes: &[u8], now: u64, rate: Rate) -> Result<(), &'static str> {
+        let period = FramePeriod::new(rate, self.divisor()?)?;
         if self.regs[0] & 5 != 5 {
             return Err("USART1 receiver is not enabled");
         }
@@ -116,7 +119,13 @@ impl Serial {
             _ => self.regs[o as usize / 4],
         })
     }
-    pub fn write(&mut self, o: u32, v: u32, now: u64, hz: u64) -> Result<(), &'static str> {
+    pub fn write(
+        &mut self,
+        o: u32,
+        v: u32,
+        now: u64,
+        rate: Option<Rate>,
+    ) -> Result<(), &'static str> {
         if o > 0x2c || !o.is_multiple_of(4) {
             return Err("unsupported USART1 register");
         }
@@ -136,7 +145,10 @@ impl Serial {
                 if self.regs[0] & 9 != 9 {
                     return Err("USART1 transmitter is not enabled");
                 }
-                self.tx.configure(hz, self.divisor()?)?;
+                self.tx.configure_rate(
+                    rate.ok_or("USART1 kernel clock is stopped")?,
+                    self.divisor()?,
+                )?;
                 self.tx.write(v as u8, now)?;
                 self.regs[7] &= !TC;
             }
@@ -197,11 +209,11 @@ mod tests {
     #[test]
     fn receive_carries_fraction_across_queued_slices() {
         let mut serial = Serial::default();
-        let hz = 64_000_000;
-        serial.write(0xc, 17, 0, hz).unwrap();
-        serial.write(0, FIFOEN | 5, 0, hz).unwrap();
-        serial.receive(&[0x90, 60], 0, hz).unwrap();
-        serial.receive(&[100, 64], 1_000, hz).unwrap();
+        let rate = Rate::new(64_000_000, 1);
+        serial.write(0xc, 17, 0, None).unwrap();
+        serial.write(0, FIFOEN | 5, 0, None).unwrap();
+        serial.receive(&[0x90, 60], 0, rate).unwrap();
+        serial.receive(&[100, 64], 1_000, rate).unwrap();
         for (time, byte) in [(2_657, 0x90), (5_313, 60), (7_969, 100), (10_625, 64)] {
             assert_eq!(serial.read(0x1c, time - 1).unwrap() & (1 << 5), 0);
             assert_ne!(serial.read(0x1c, time).unwrap() & (1 << 5), 0);
@@ -212,14 +224,14 @@ mod tests {
     #[test]
     fn transmit_flush_retains_the_active_frames_fraction() {
         let mut serial = Serial::default();
-        let hz = 64_000_000;
-        serial.write(0xc, 17, 0, hz).unwrap();
-        serial.write(0, FIFOEN | 9, 0, hz).unwrap();
+        let rate = Some(Rate::new(64_000_000, 1));
+        serial.write(0xc, 17, 0, None).unwrap();
+        serial.write(0, FIFOEN | 9, 0, None).unwrap();
         for byte in 1..=3 {
-            serial.write(0x28, byte, 0, hz).unwrap();
+            serial.write(0x28, byte, 0, rate).unwrap();
         }
-        serial.write(0x18, 1 << 4, 1_000, hz).unwrap();
-        serial.write(0x28, 4, 1_000, hz).unwrap();
+        serial.write(0x18, 1 << 4, 1_000, None).unwrap();
+        serial.write(0x28, 4, 1_000, rate).unwrap();
         serial.advance(5_313);
         assert_eq!(serial.take(), vec![(2_657, 1), (5_313, 4)]);
     }
