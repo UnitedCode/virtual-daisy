@@ -3,6 +3,7 @@ use crate::clock::Rate;
 
 const NS_PER_SECOND: u128 = 1_000_000_000;
 const COMPARE_FLAGS: u32 = 0x1e;
+const COMPARE_PRELOAD: u32 = (1 << 3) | (1 << 11);
 
 pub struct Timer {
     regs: [u32; 21],
@@ -13,6 +14,7 @@ pub struct Timer {
     frequency_denominator: u64,
     psc: u32,
     arr: u32,
+    compare: [u32; 4],
     counter: u32,
 }
 impl Default for Timer {
@@ -26,6 +28,7 @@ impl Default for Timer {
             frequency_denominator: 1,
             psc: 0,
             arr: u32::MAX,
+            compare: [0; 4],
             counter: 0,
         }
     }
@@ -46,8 +49,11 @@ impl Timer {
     }
     pub fn write(&mut self, offset: u32, value: u32) -> Result<(), &'static str> {
         self.read(offset)?;
-        if matches!(offset, 4 | 8 | 0x18 | 0x1c | 0x20) && value != 0 {
+        if matches!(offset, 4 | 8 | 0x20) && value != 0 {
             return Err("TIM2 trigger/capture/output modes are unsupported");
+        }
+        if matches!(offset, 0x18 | 0x1c) && value & !COMPARE_PRELOAD != 0 {
+            return Err("TIM2 CCMR supports frozen output compare and preload");
         }
         if offset == 0xc && value & !(1 | COMPARE_FLAGS) != 0 {
             return Err("TIM2 supports update and compare interrupts");
@@ -72,6 +78,16 @@ impl Timer {
                 }
                 self.regs[4] |= value & COMPARE_FLAGS;
             }
+            0x18 | 0x1c => {
+                let register = (offset / 4) as usize;
+                self.regs[register] = value;
+                let first_channel = (register - 6) * 2;
+                for channel in first_channel..first_channel + 2 {
+                    if !self.compare_preloaded(channel) {
+                        self.compare[channel] = self.regs[13 + channel];
+                    }
+                }
+            }
             0x24 => self.counter = value,
             0x28 => self.regs[10] = value & 0xffff,
             0x2c => {
@@ -80,9 +96,20 @@ impl Timer {
                     self.arr = value;
                 }
             }
+            0x34..=0x40 => {
+                let register = (offset / 4) as usize;
+                self.regs[register] = value;
+                let channel = register - 13;
+                if !self.compare_preloaded(channel) {
+                    self.compare[channel] = value;
+                }
+            }
             _ => self.regs[offset as usize / 4] = value,
         }
         Ok(())
+    }
+    fn compare_preloaded(&self, channel: usize) -> bool {
+        self.regs[6 + channel / 2] & (1 << (3 + (channel % 2) * 8)) != 0
     }
     fn update(&mut self, overflow: bool) {
         if self.regs[0] & 2 != 0 {
@@ -90,6 +117,7 @@ impl Timer {
         }
         self.psc = self.regs[10];
         self.arr = self.regs[11];
+        self.compare.copy_from_slice(&self.regs[13..17]);
         if overflow || self.regs[0] & 4 == 0 {
             self.regs[4] |= 1;
         }
@@ -112,7 +140,7 @@ impl Timer {
         }
         let end = start.saturating_add(steps).min(self.arr);
         let mut matched = 0;
-        for (channel, &compare) in self.regs[13..17].iter().enumerate() {
+        for (channel, &compare) in self.compare.iter().enumerate() {
             if (compare > start && compare <= end)
                 || (wraps && (compare == 0 || compare > self.arr))
             {
@@ -183,7 +211,7 @@ impl Timer {
         let mut steps = self.until_overflow();
         let enabled = self.regs[3] & !self.regs[4] & COMPARE_FLAGS;
         if enabled != 0 {
-            for (channel, &compare) in self.regs[13..17].iter().enumerate() {
+            for (channel, &compare) in self.compare.iter().enumerate() {
                 if enabled & (1 << (channel + 1)) != 0
                     && compare > self.counter
                     && compare <= self.arr
@@ -328,6 +356,41 @@ mod tests {
         t.write(0x14, 2).unwrap(); // Software compare trigger.
         assert!(t.irq());
         assert_eq!(t.read(0x10).unwrap(), 1 | 2 | 8 | 16);
+    }
+
+    #[test]
+    fn compare_preload_becomes_active_at_the_next_enabled_update() {
+        let mut t = configured(1);
+        t.write(0x34, 3).unwrap();
+        t.write(0x18, 1 << 3).unwrap(); // OC1PE
+        t.write(0x34, 6).unwrap();
+        t.write(0xc, 2).unwrap();
+        assert_eq!(t.read(0x34).unwrap(), 6);
+        assert_eq!(t.next_ns(MHZ), Some(3000));
+        t.advance(3000, MHZ);
+        assert!(t.irq());
+        t.write(0x10, !2).unwrap();
+
+        t.write(0, 1 | 2).unwrap(); // UDIS blocks the shadow transfer.
+        t.advance(7000, MHZ);
+        assert_eq!(t.next_ns(MHZ), Some(3000));
+        t.write(0, 1).unwrap();
+        t.advance(10_000, MHZ);
+        t.write(0x10, !2).unwrap();
+        assert_eq!(t.next_ns(MHZ), Some(6000));
+        t.advance(5999, MHZ);
+        assert!(!t.irq());
+        t.advance(1, MHZ);
+        assert!(t.irq());
+
+        t.write(0x1c, 1 << 11).unwrap(); // OC4PE
+        t.write(0x40, 2).unwrap();
+        t.write(0x14, 1).unwrap(); // Software update also loads the compare.
+        t.write(0x10, 0).unwrap();
+        t.write(0xc, 1 << 4).unwrap();
+        assert_eq!(t.next_ns(MHZ), Some(2000));
+        t.advance(2000, MHZ);
+        assert!(t.irq());
     }
 
     #[test]

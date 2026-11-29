@@ -40,6 +40,12 @@ same ELF and input, the default Rust host produces 3,238 frames and Renode
 The [longer production captures](#matched-current-firmware-audio) also
 differ after compensating for a constant delay.
 
+**Keyboard MIDI** matches the 48-byte All Notes Off burst and nine control and
+note bytes from Renode in a 350 ms Rev7 replay with
+[one-cycle pacing](rust-host.md#compare-instruction-pacing). The same replay
+with default pacing spent more time in the scan interrupt and delayed the
+lower-priority MIDI work. Startup and byte timestamps still differ.
+
 **Still open:** production waveform alignment and instruction/pipeline timing.
 Physical audio, converter filters, electrical behavior and complete carrier UI
 behavior need device validation. The historical checks below retain their
@@ -1219,8 +1225,7 @@ TIM2 latches CC1–CC4 flags on count matches and supports their separate
 interrupt enables and software compare triggers. Values above ARR set their
 flag at overflow. A frozen-output compare wakes an ARM guest from WFI at the
 10 µs match, ahead of its first 100 µs update. GPIO waveform generation,
-capture inputs, compare preloading and other counter modes remain outside
-this timer model.
+capture inputs and other counter modes remain outside this timer model.
 [RM0433, TIM2 status and event generation](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)
 
 ### USART1 FIFO thresholds and receive idle (v0.2.65)
@@ -1243,3 +1248,11 @@ An ARM fixture executes that write in both runtimes. Flash contents stay
 immutable in functional mode, and the key and programming registers retain
 their timed-runtime requirement.
 [RM0433, FLASH_ACR](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)
+
+### TIM2 compare preload (v0.2.67)
+
+Frozen compare mode supports separate OC1PE–OC4PE controls. Firmware reads back
+the programmed CCR value, while the comparator uses the active value until an
+update. The test checks transfer on rollover and software UG, and retention
+when UDIS suppresses an update.
+[RM0433, TIM2 output compare preload](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)
