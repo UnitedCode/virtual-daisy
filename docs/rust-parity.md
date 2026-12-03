@@ -32,16 +32,11 @@ zero CPU and FIFO errors on each board.
 The Rev5 [TX-interrupt loopback](#dma-bus-leg-handoff-v0248) also matches
 all 4,997 frames across both runners.
 
-**Production audio** still differs. In an 80 ms Rev5 comparison with the
-same ELF and input, the default Rust host produces 3,238 frames and Renode
-3,241 at the same exact rate. PCM error is 0.071121 RMS. The
-[one-cycle control](#instruction-pacing-control-v0250) reduces the error to
-0.019469 RMS. Both Rust runs have zero CPU and FIFO errors.
-
-The [FFT timing trace](#production-dsp-mask-timing) isolates a fetch timing
-difference that changes when firmware reads one DMA ring word. The
-[longer production captures](#matched-current-firmware-audio) also differ
-after compensating for a constant delay.
+**Production audio** still differs. In the latest Rev5 comparison with
+[one-cycle pacing](#rev5-production-waveform), the Rust host emits 9,022
+frames in 200 ms and Renode emits 9,023. Both runners report zero SAI FIFO
+errors. The first sample difference is at frame 971, channel 0. The first
+FFT block matches bit for bit before firmware writes it to the output ring.
 
 **Keyboard MIDI** matches all 93 bytes in their original checkpoint windows in
 the 350 ms Rev7 replay with
@@ -1384,6 +1379,48 @@ throughout the run leaves about 0.000118 RMS difference against Rust.
 Synchronizing only cacheable fetches gives the same RMS to six decimal
 places and preserves the stock Renode frame count. The release comparisons
 use stock Renode as their baseline.
+
+### Rev5 production waveform
+
+Both hosts ran the [Rust 1.100 Synthphone ELF](#newer-compilers-fractional-clock-regression)
+with the same 48,014 Hz stereo input. The input WAV SHA256 was
+`54e159d0468842d31e1b0f8e9cce0087907679df0615236b1fcabc107ecde7b6`.
+These runs use one-cycle pacing in Rust and stock Renode 1.17.0 with this
+repository's adapter. No Seed was connected.
+
+| Window | Rust frames | Renode frames | RMS error across shared samples |
+| --- | ---: | ---: | ---: |
+| 80 ms | 3,240 | 3,241 | 0.007931755 |
+| 200 ms | 9,022 | 9,023 | 0.007031397 |
+
+Both durations first emit signal at frame 480 and first differ at frame 971.
+The comparison keeps the emitted frame indices. It makes no time shifts and
+fails `compare_audio --require-identical` on both frame count and sample bits.
+
+Two ring-buffer handoffs explain where the first differences arise.
+
+- **Input.** Three writes to the firmware's input ring differ between 20
+  and 80 ms. At the first differing write, both receivers have the same
+  serial sequence, but the interrupt reads a different frame from DMA.
+  Substituting just that input word in a private control made all 2,890
+  traced writes agree and cut the 80 ms RMS error to 0.004479102.
+- **Output.** The first FFT call receives the same 1,024 floats and produces
+  the same 1,024 floats in both hosts. In Rust the TX interrupt clears six
+  output ring slots before the FFT begins writing the block. In Renode
+  the FFT begins writing before that TX interrupt. The block begins six
+  slots later in Rust.
+
+From entry into the first FFT handler to its interrupt-mask write, Rust takes
+77.500 µs longer. Its retired-instruction counter advances 34,039 more times
+and it records 6.510 µs more bus wait. Over the DSP call alone, the count
+difference drops from 33,169 to 872 when a private control masks interrupts.
+The control changes interrupt delivery and is only used to diagnose timing.
+
+TIM2 starts 22.976 µs later in Rust. Two of its interrupts preempt this FFT
+call in Rust, compared with one in Renode. Renode services its next TIM2
+interrupt after the FFT call returns. The two runtimes expose a difference in
+interrupt order here even though they run the same firmware and calculate the
+same FFT output.
 
 ### TIM2 compare toggle (v0.2.83)
 
