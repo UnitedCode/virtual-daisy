@@ -172,7 +172,11 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
     {
         public DaisyMemory(IMachine machine, DaisyArchitecture architecture, uint baseAddress, long size,bool readOnly=false) { this.machine = machine; this.architecture = architecture; this.baseAddress = baseAddress; Size = size; this.readOnly=readOnly; }
         private uint Address(long offset) { if(offset < 0 || offset >= Size) throw new InvalidOperationException("RAM offset out of range"); return checked(baseAddress + (uint)offset); }
-        private uint Mode() { if(machine.SystemBus.TryGetCurrentContextState<DaisyCortexM.FetchState>(out var _,out var state) && state.InstructionFetch) return 2; return machine.SystemBus.TryGetCurrentCPU(out var _) ? 1U:0U; }
+        private uint Mode() {
+            if(machine.SystemBus.TryGetCurrentContextState<DaisyCortexM.FetchState>(out var _,out var state) && state.InstructionFetch) return 2;
+            if(!machine.SystemBus.TryGetCurrentCPU(out var cpu) || cpu is DaisyCortexM { ReadingResetVectors: true }) return 0;
+            return 1;
+        }
         public byte ReadByte(long offset) { return (byte)architecture.ReadMode(Address(offset), 1, Mode()); }
         public ushort ReadWord(long offset) { return (ushort)architecture.ReadMode(Address(offset), 2, Mode()); }
         public uint ReadDoubleWord(long offset) { return architecture.ReadMode(Address(offset), 4, Mode()); }

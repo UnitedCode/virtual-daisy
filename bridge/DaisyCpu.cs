@@ -44,6 +44,13 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         public void DisableHalfDouble() {tlibDaisyHalfDouble(0);ClearTranslationCache();}
         public void DisablePsr() {tlibDaisyPsrEnabled(0);ClearTranslationCache();}
         public bool CoarseProgress {get;set;}
+        internal bool ReadingResetVectors { get; private set; }
+        protected override void OnLeavingResetState() {
+            // Renode reads the reset vectors before the translated CPU runs.
+            ReadingResetVectors = true;
+            try { base.OnLeavingResetState(); }
+            finally { ReadingResetVectors = false; }
+        }
         // Called by the guarded BaseCPU ReportProgress adapter. Only the Rust
         // fractional accumulator owns timing arithmetic for Daisy CPUs.
         public static TimeInterval ProgressTime(ulong cycles,uint mips,out ulong remainder,BaseCPU cpu) {
