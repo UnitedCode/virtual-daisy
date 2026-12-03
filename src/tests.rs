@@ -207,7 +207,7 @@ fn gpio_pullups_external_straps_and_bsrr_survive_correctly() {
 fn gpio_alternate_signal_requires_matching_af_and_mode() {
     let mut gpio = gpio::Gpio::default();
     gpio.reset(2);
-    gpio.alternate(7, 2, true);
+    gpio.alternate(7, 2, Some(true));
     gpio.write(0, 2 << 14).unwrap();
     gpio.write(0x20, 1 << 28).unwrap();
     assert_eq!(gpio.input() & 128, 0);
@@ -215,6 +215,24 @@ fn gpio_alternate_signal_requires_matching_af_and_mode() {
     assert_eq!(gpio.input() & 128, 128);
     gpio.write(0, 0).unwrap();
     assert_eq!(gpio.input() & 128, 0);
+}
+
+#[test]
+fn gpio_alternate_input_samples_the_pad_when_the_peripheral_releases_it() {
+    let mut gpio = gpio::Gpio::default();
+    gpio.write(0, 2).unwrap(); // PA0 alternate function mode.
+    gpio.write(0x20, 1).unwrap(); // AF1.
+    gpio.write(0xc, 1).unwrap(); // Pull up the released pad.
+    assert_eq!(gpio.input() & 1, 1);
+    gpio.drive(0, false);
+    assert_eq!(gpio.input() & 1, 0);
+    gpio.drive(0, true);
+    gpio.alternate(0, 1, Some(false));
+    assert_eq!(gpio.input() & 1, 0);
+    gpio.alternate(0, 1, None);
+    assert_eq!(gpio.input() & 1, 1);
+    gpio.write(0, 3).unwrap(); // Analog mode disconnects the input.
+    assert_eq!(gpio.input() & 1, 0);
 }
 
 #[test]

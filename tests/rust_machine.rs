@@ -192,6 +192,7 @@ fn tim2_pwm_routes_steady_edges_through_gpio_af1() {
     let moder = m.read32(GPIOA).unwrap();
     m.write32(GPIOA, (moder & !15) | 10).unwrap();
     m.write32(GPIOA + 0x20, 0x11).unwrap(); // PA0/PA1 to AF1.
+    m.drive_pin(0, 0, true).unwrap();
     m.write32(0x580244e8, 1).unwrap(); // TIM2 gate.
     for (offset, value) in [
         (0x28, 63),
@@ -216,10 +217,10 @@ fn tim2_pwm_routes_steady_edges_through_gpio_af1() {
     }
     assert_eq!(m.read32(0x58000088).unwrap() & 1, 1);
     m.write32(GPIOA + 0x20, 0x10).unwrap(); // Disconnect PA0 from the timer.
-    assert_eq!(m.read32(GPIOA + 0x10).unwrap() & 3, 0);
+    assert_eq!(m.read32(GPIOA + 0x10).unwrap() & 3, 1);
     m.write32(GPIOA + 0x20, 0x11).unwrap();
-    m.write32(0x58024490, 1).unwrap(); // TIM2 reset drops its output.
-    assert_eq!(m.read32(GPIOA + 0x10).unwrap() & 3, 0);
+    m.write32(0x58024490, 1).unwrap(); // TIM2 reset releases its output.
+    assert_eq!(m.read32(GPIOA + 0x10).unwrap() & 3, 1);
 }
 
 #[test]
