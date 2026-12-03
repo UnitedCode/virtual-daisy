@@ -29,6 +29,9 @@ static VECTORS: [Vector; 16] = {
 
 #[no_mangle]
 extern "C" fn Reset() -> ! {
+    #[cfg(rcc_reboot)]
+    check_system_reset();
+
     configure_codec();
     write(RCC + 0xf0, read(RCC + 0xf0) | (1 << 22));
     write(RCC + 0xd8, read(RCC + 0xd8) | 1);
@@ -72,6 +75,35 @@ extern "C" fn Reset() -> ! {
                 write(TX_RING + offset, read(RX_RING + offset));
             }
         }
+    }
+}
+
+#[cfg(rcc_reboot)]
+fn check_system_reset() {
+    const RESTARTED: u32 = 0x2001_9000;
+    const MAGIC: u32 = 0x5253_5452;
+    const GPIOA_ODR: u32 = 0x5802_0014;
+    if read(RESTARTED) != MAGIC {
+        write(RCC + 0xe0, 1);
+        write(GPIOA_ODR, 1);
+        write(RCC + 0xe8, (1 << 22) | 1);
+        write(RCC + 0xf0, (1 << 22) | (1 << 4));
+        write(RCC + 0xf4, 0x0001_0002);
+        write(RESTARTED, MAGIC);
+        unsafe { asm!("dsb sy") };
+        write(0xe000_ed0c, 0x05fa_0004);
+        unsafe { asm!("dsb sy") };
+        stop()
+    }
+    for offset in (0xd4..=0xf4).step_by(4) {
+        let expected = if offset == 0xf4 { 0x0001_0000 } else { 0 };
+        if read(RCC + offset) != expected || read(RCC + offset + 0x60) != expected {
+            stop();
+        }
+    }
+    write(RCC + 0xe0, 1);
+    if read(GPIOA_ODR) != 0 {
+        stop();
     }
 }
 

@@ -181,6 +181,8 @@ one-cycle` and `--resample-input` for this comparison.
 GitHub's **Renode reference** job compares the complete masked-loopback capture.
 The job checks the frame count and every stereo sample, and saves both WAVs
 with the comparison output.
+It applies the same check to a flash guest that requests a system reset before
+configuring SAI.
 
 `cpu`, `storage`, `timing` and `probe` run standalone ARM conformance programs
 and their negative controls. They still take an ELF for artifact provenance, but

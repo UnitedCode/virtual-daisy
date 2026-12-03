@@ -25,6 +25,7 @@ jobs:
       CARGO_PROFILE_RELEASE_LTO: "false"
       VIRTUAL_DAISY_REFERENCE: ${{ github.workspace }}/target/daisy-reference
       VIRTUAL_DAISY_LOOPBACK_OUT: ${{ github.workspace }}/target/daisy-loopback
+      VIRTUAL_DAISY_RESET_OUT: ${{ github.workspace }}/target/daisy-reset-loopback
       RENODE_RUNTIME: ${{ github.workspace }}/target/renode
     steps:
       - uses: actions/checkout@v4
@@ -63,6 +64,15 @@ jobs:
           cargo run --release --locked --example compare_audio -- \
             "$VIRTUAL_DAISY_LOOPBACK_OUT/rust.wav" "$VIRTUAL_DAISY_REFERENCE/loopback/capture.wav" \
             --require-identical | tee "$VIRTUAL_DAISY_REFERENCE/loopback-comparison.txt"
+      - name: Compare stereo loopback after firmware reset
+        shell: bash
+        run: |
+          VIRTUAL_DAISY_AUDIO_STEPS=2 cargo run --release --locked -- capture \
+            "$RENODE_RUNTIME" "$VIRTUAL_DAISY_REFERENCE/reset-loopback" --board rev5 \
+            --elf "$VIRTUAL_DAISY_RESET_OUT/firmware.elf" "$VIRTUAL_DAISY_RESET_OUT/input.wav"
+          cargo run --release --locked --example compare_audio -- \
+            "$VIRTUAL_DAISY_RESET_OUT/rust.wav" "$VIRTUAL_DAISY_REFERENCE/reset-loopback/capture.wav" \
+            --require-identical | tee "$VIRTUAL_DAISY_REFERENCE/reset-comparison.txt"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -74,5 +84,8 @@ jobs:
             ${{ env.VIRTUAL_DAISY_REFERENCE }}/loopback/*.log
             ${{ env.VIRTUAL_DAISY_REFERENCE }}/loopback/capture.wav
             ${{ env.VIRTUAL_DAISY_LOOPBACK_OUT }}/*.wav
+            ${{ env.VIRTUAL_DAISY_REFERENCE }}/reset-loopback/*.log
+            ${{ env.VIRTUAL_DAISY_REFERENCE }}/reset-loopback/capture.wav
+            ${{ env.VIRTUAL_DAISY_RESET_OUT }}/*.wav
           if-no-files-found: ignore
           retention-days: 14

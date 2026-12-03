@@ -10,7 +10,7 @@ cycle-for-cycle equivalence has not been established.**
 ## Current checkpoint
 
 The Rust host boots the production Synthphone ELF on all three board profiles.
-Twenty-one ARM tests pass with fresh Renode probe data in CI. Independent
+Twenty-two ARM tests pass with fresh Renode probe data in CI. Independent
 QEMU fixtures check CPU behavior including
 [interrupt masks and supervisor calls](#interrupt-masks-and-supervisor-calls-v0242).
 
@@ -1119,6 +1119,13 @@ Version 0.2.90 applies the same reset handling to every AHB and APB enable
 register. The guest checks all nine primary addresses and their C1 aliases.
 At reset they read zero except APB4, which retains the RTC interface enable.
 See [RM0433, tables 66–74](https://www.st.com/resource/en/reference_manual/dm00314099-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=451).
+
+Version 0.2.91 keeps the flash boot vector configured across a Renode
+system reset. The runner reads the initial stack and reset-handler
+addresses before translated instructions resume. The ARM loopback guest
+issues `SYSRESETREQ`, checks all nine RCC enable registers and their aliases,
+and starts SAI only after reset. Both runners emit 1,244 identical stereo
+frames at 62,500 Hz in the 20 ms check.
 
 ### I²C master transmit reload (v0.2.52)
 
