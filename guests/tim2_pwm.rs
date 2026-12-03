@@ -10,6 +10,7 @@ const RCC: usize = 0x5802_4400;
 const GPIOA: usize = 0x5802_0000;
 const TIM2: usize = 0x4000_0000;
 const RESULTS: usize = 0x2001_9000;
+const TOGGLE: bool = cfg!(tim2_toggle);
 
 global_asm!(
     ".section .vectors, \"a\", %progbits",
@@ -33,7 +34,8 @@ fn sample_period(start: usize) {
     write(TIM2 + 0x10, 0);
     for (index, count) in [10, 40, 70].into_iter().enumerate() {
         wait_for_count(count);
-        write(RESULTS + start + index * 4, read(GPIOA + 0x10) & 3);
+        let pin_mask = if TOGGLE { 1 } else { 3 };
+        write(RESULTS + start + index * 4, read(GPIOA + 0x10) & pin_mask);
     }
 }
 
@@ -47,8 +49,13 @@ pub extern "C" fn probe_main() -> ! {
     write(TIM2 + 0x2c, 99);
     write(TIM2 + 0x34, 30);
     write(TIM2 + 0x38, 60);
-    write(TIM2 + 0x18, (6 << 4) | (7 << 12));
-    write(TIM2 + 0x20, 0x11);
+    if TOGGLE {
+        write(TIM2 + 0x18, 3 << 4);
+        write(TIM2 + 0x20, 1);
+    } else {
+        write(TIM2 + 0x18, (6 << 4) | (7 << 12));
+        write(TIM2 + 0x20, 0x11);
+    }
     write(TIM2 + 0x14, 1);
     write(TIM2 + 0x10, 0);
     write(TIM2, 1);
@@ -56,7 +63,7 @@ pub extern "C" fn probe_main() -> ! {
     // Change HSI from 64 MHz to 16 MHz while TIM2 is running.
     write(RCC, (read(RCC) & !(3 << 3)) | (2 << 3));
     sample_period(16);
-    write(RESULTS, 0x3257_4d50);
+    write(RESULTS, if TOGGLE { 0x3254_4f47 } else { 0x3257_4d50 });
     loop {
         unsafe { asm!("wfi") };
     }

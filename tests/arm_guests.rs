@@ -143,24 +143,37 @@ fn old_reference_unsigned_exchange_flags_fail_the_register_gate() {
 
 #[test]
 #[ignore = "requires rustup target add thumbv7em-none-eabihf"]
-fn tim2_pwm_guest_matches_peripheral_and_pin_levels_across_clock_changes() {
-    let (directory, image) = guest("tim2_pwm");
-    let mut machine = Machine::from_elf_at(Board::Rev5, &image, 0x6000).unwrap();
-    machine.run_until(2_000_000, 200_000).unwrap();
-    let data: Vec<_> = (0..tim2_pwm_probe::WORDS as u32)
-        .flat_map(|i| {
-            machine
-                .read32(tim2_pwm_probe::ADDRESS + i * 4)
-                .unwrap()
-                .to_le_bytes()
-        })
-        .collect();
-    tim2_pwm_probe::check(&data).unwrap();
-    if let Some(path) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
-        let reference = fs::read(PathBuf::from(path).join("tim2-pwm.tim2-pwm.bin")).unwrap();
-        assert_eq!(data, reference);
+fn tim2_output_guest_matches_pin_levels_across_clock_changes() {
+    for (probe, flags) in [
+        ("tim2-pwm", &[][..]),
+        ("tim2-toggle", &["--cfg", "tim2_toggle"][..]),
+    ] {
+        let (directory, image) = guest_with_flags("tim2_pwm", flags);
+        let mut machine = Machine::from_elf_at(Board::Rev5, &image, 0x6000).unwrap();
+        machine.run_until(2_000_000, 200_000).unwrap();
+        let data: Vec<_> = (0..tim2_pwm_probe::WORDS as u32)
+            .flat_map(|i| {
+                machine
+                    .read32(tim2_pwm_probe::ADDRESS + i * 4)
+                    .unwrap()
+                    .to_le_bytes()
+            })
+            .collect();
+        tim2_pwm_probe::check(&data, probe == "tim2-toggle").unwrap();
+        if let Some(path) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
+            let reference = PathBuf::from(path).join(format!("{probe}.{probe}.bin"));
+            match fs::read(reference) {
+                Ok(reference) => assert_eq!(data, reference, "{probe}"),
+                Err(error)
+                    if probe == "tim2-toggle" && error.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    // Older reference bundles contain only the PWM run.
+                }
+                Err(error) => panic!("cannot read {probe} reference: {error}"),
+            }
+        }
+        fs::remove_dir_all(directory).unwrap();
     }
-    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

@@ -188,6 +188,7 @@ impl Host<'_> {
             ".instruction-clock.bin",
             ".instruction-clock.txt",
             ".tim2-pwm.bin",
+            ".tim2-toggle.bin",
             ".half.bin",
             ".half-site.bin",
             ".half.txt",
@@ -325,6 +326,7 @@ impl Host<'_> {
             "instruction-clock-control",
             "instruction-clock-coarse-control",
             "tim2-pwm",
+            "tim2-toggle",
             "half",
             "half-double-control",
             "fixed",
@@ -519,13 +521,20 @@ fn cpu_checks(host: &Host<'_>, tone: &Path) -> Result<()> {
         grade::artifact(&broken, ".half.txt"),
         "legacy_double_undefined_decode=caught\n",
     )?;
-    guest::prepare(
-        host.directory,
-        "tim2_pwm",
-        include_str!("../guests/tim2_pwm.rs"),
-    )?;
-    let pwm = host.boot("tim2-pwm", tone, "tim2-pwm")?;
-    tim2_pwm_probe::check(&fs::read(grade::artifact(&pwm, ".tim2-pwm.bin"))?)?;
+    for (probe, flags) in [
+        ("tim2-pwm", &[][..]),
+        ("tim2-toggle", &["--cfg", "tim2_toggle"][..]),
+    ] {
+        guest::prepare_with_flags(
+            host.directory,
+            &probe.replace('-', "_"),
+            include_str!("../guests/tim2_pwm.rs"),
+            flags,
+        )?;
+        let capture = host.boot(probe, tone, probe)?;
+        let result = fs::read(grade::artifact(&capture, &format!(".{probe}.bin")))?;
+        tim2_pwm_probe::check(&result, probe == "tim2-toggle")?;
+    }
     guest::prepare(
         host.directory,
         "instruction_clock",
