@@ -31,6 +31,8 @@ cargo test --locked --release --test arm_guests -- --ignored
 To compare fresh Renode captures, run the reference `cpu` suite, then set
 `VIRTUAL_DAISY_REFERENCE` to its output directory when running `arm_guests`.
 See [the parity record](docs/rust-parity.md) for comparison rules and evidence.
+GitHub's **Renode reference** job runs the same comparison for backend
+changes and attaches the results to the run.
 
 Use the release build for ARM guests: these tests interpret entire firmware
 programs. Ordinary unit tests still run in the debug build, locally and in CI.

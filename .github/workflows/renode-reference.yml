@@ -1,0 +1,64 @@
+name: Renode reference
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/renode-reference.yml"
+      - "Cargo.*"
+      - "bridge/**"
+      - "cpu/**"
+      - "guests/**"
+      - "src/**"
+      - "tests/arm_guests.rs"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      VIRTUAL_DAISY_REFERENCE: ${{ github.workspace }}/target/daisy-reference
+      RENODE_RUNTIME: ${{ github.workspace }}/target/renode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Install Renode 1.17.0
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --location --retry 3 --output renode.tar.gz \
+            https://github.com/renode/renode/releases/download/v1.17.0/renode-1.17.0.linux-portable.tar.gz
+          printf '%s  %s\n' '4ba7c68b59e2447f188ef4b4b112fcccd2802582c460beedceb63b84e5605a5f' renode.tar.gz | sha256sum --check
+          mkdir -p "$RENODE_RUNTIME"
+          tar -xzf renode.tar.gz --strip-components=1 --directory "$RENODE_RUNTIME"
+      - name: Build the flash fixture
+        run: |
+          rustc --edition=2021 --target thumbv7em-none-eabihf -C target-cpu=cortex-m7 \
+            -C opt-level=s -C panic=abort -C link-arg=-Tguests/flash.ld \
+            guests/audio_dma.rs -o "$RUNNER_TEMP/firmware.elf"
+      - name: Capture Renode probe results
+        run: |
+          cargo run --release --locked -- cpu "$RENODE_RUNTIME" "$VIRTUAL_DAISY_REFERENCE" \
+            --board rev5 --elf "$RUNNER_TEMP/firmware.elf"
+          cat "$VIRTUAL_DAISY_REFERENCE/cpu-summary.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare Rust guest results
+        run: cargo test --locked --release --test arm_guests -- --ignored
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: renode-probe-results
+          path: |
+            ${{ env.VIRTUAL_DAISY_REFERENCE }}/*.bin
+            ${{ env.VIRTUAL_DAISY_REFERENCE }}/*.log
+            ${{ env.VIRTUAL_DAISY_REFERENCE }}/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
