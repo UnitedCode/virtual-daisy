@@ -140,9 +140,9 @@ impl Timer {
             0x20 => {
                 let disabled = self.regs[8] & !value & 0x1111;
                 if disabled != 0 {
-                    for channel in 0..4 {
+                    for (channel, edges) in self.capture_edges.iter_mut().enumerate() {
                         if disabled & (1 << (channel * 4)) != 0 {
-                            self.capture_edges[channel] = 0;
+                            *edges = 0;
                         }
                     }
                 }
