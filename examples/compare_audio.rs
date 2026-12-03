@@ -17,14 +17,16 @@ fn read(path: &Path) -> Result<(hound::WavSpec, Vec<f32>), Box<dyn Error>> {
 }
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
-    let exact = args
-        .last()
-        .is_some_and(|arg| arg == "--require-exact-overlap");
+    let identical_capture = args.last().is_some_and(|arg| arg == "--require-identical");
+    let exact = identical_capture
+        || args
+            .last()
+            .is_some_and(|arg| arg == "--require-exact-overlap");
     if exact {
         args.pop();
     }
     if !(2..=3).contains(&args.len()) || (exact && args.len() != 2) {
-        return Err("Usage: cargo run --release --example compare_audio -- LEFT.wav RIGHT.wav [SKIP_FRAMES | --require-exact-overlap]".into());
+        return Err("Usage: cargo run --release --example compare_audio -- LEFT.wav RIGHT.wav [SKIP_FRAMES | --require-exact-overlap | --require-identical]".into());
     }
     let skip: usize = args
         .get(2)
@@ -51,10 +53,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("no overlapping samples after the skipped frames".into());
     }
     let mut identical = 0;
+    let mut first_difference = None;
     let mut peak = 0.0_f64;
     let mut squared = 0.0;
-    for (&x, &y) in left[start..end].iter().zip(&right[start..end]) {
-        identical += usize::from(x.to_bits() == y.to_bits());
+    for (index, (&x, &y)) in left[start..end].iter().zip(&right[start..end]).enumerate() {
+        if x.to_bits() == y.to_bits() {
+            identical += 1;
+        } else if first_difference.is_none() {
+            first_difference = Some(start + index);
+        }
         let error = f64::from(x) - f64::from(y);
         peak = peak.max(error.abs());
         squared += error * error;
@@ -64,6 +71,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         "left_first_signal_frame={:?}\nright_first_signal_frame={:?}",
         first_signal(&left),
         first_signal(&right)
+    );
+    println!(
+        "first_different_frame={:?}\nfirst_different_channel={:?}",
+        first_difference.map(|sample| sample / 2),
+        first_difference.map(|sample| sample % 2),
     );
     // A diagnostic search, reported separately from the unshifted comparison.
     // A better match after shifting is evidence of a latency difference.
@@ -87,6 +99,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
         println!("diagnostic_window_frames={window}\nbest_right_offset_frames={}\noffset_channel0_rms_error={:.9}\noffset_scope=constant_delay_diagnostic_only", best.1, best.0.sqrt());
+    }
+    if identical_capture && left.len() != right.len() {
+        return Err(format!(
+            "Frame counts differ: left has {}, right has {}",
+            left.len() / 2,
+            right.len() / 2,
+        )
+        .into());
     }
     if exact && identical != end - start {
         return Err(format!(

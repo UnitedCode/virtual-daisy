@@ -336,6 +336,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate uint SaveNative(IntPtr state, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint sampleRate);
         public DaisySai(IMachine machine, string libraryPath, DaisyI2c codec, DaisyRcc rcc, uint rxChannel,DaisyDma dma)
         {
+            this.machine = machine;
             this.codec = codec;
             this.rcc = rcc;
             this.rxChannel = rxChannel;
@@ -371,7 +372,12 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             lock(sync)
             {
                 if(frames!=0 && setRate(native.State,numerator,denominator)!=0) throw new InvalidOperationException("Invalid SAI frame rate");
-                for(uint frame=0;frame<frames;frame++) { if(codec.WithState(state=>codecTick(native.State,state,IdealLineInput ? 1U:0U))!=0) throw new InvalidOperationException("Unsupported codec audio path"); PumpRequests(); }
+                for(uint frame=0;frame<frames;frame++) {
+                    if(codec.WithState(state=>codecTick(native.State,state,IdealLineInput ? 1U:0U))!=0) throw new InvalidOperationException("Unsupported codec audio path");
+                    lastFrameNs=machine.ElapsedVirtualTime.TimeElapsed.TotalNanoseconds;
+                    firstFrameNs??=lastFrameNs;
+                    PumpRequests();
+                }
                 UpdateIrq();
             }
         }
@@ -394,6 +400,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 exact=captureRate(native.State);
                 if(!double.IsFinite(exact) || exact<0 || exact>384000) throw new InvalidOperationException("Invalid recorded audio rate");
                 if(save(native.State,path,checked((uint)Math.Round(exact)))!=0) throw new IOException("Could not save virtual SAI output");
+                File.WriteAllText(path+".timing.txt",$"first_frame_service_ns={firstFrameNs?.ToString()??"none"}\nlast_frame_service_ns={lastFrameNs?.ToString()??"none"}\n");
                 if(exact==0) return;
                 endCr1=native.ReadDoubleWord(4);
                 endFrcr=native.ReadDoubleWord(0xc);
@@ -413,6 +420,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         private readonly object sync = new object();
         private readonly DaisyNative native;
         private readonly DaisyI2c codec;
+        private readonly IMachine machine;
         private readonly DaisyRcc rcc;
         private readonly CaptureRateNative captureRate;
         private readonly uint rxChannel;
@@ -422,6 +430,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         private readonly CodecClockNative codecClock;
         private readonly RateNative setRate;
         private uint cr1, frcr;
+        private ulong? firstFrameNs,lastFrameNs;
         private readonly FaultNative fault;
         private readonly Requests requests;
         private readonly Requests irq;

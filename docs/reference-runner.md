@@ -157,6 +157,13 @@ cargo run --release --locked --example compare_audio -- \
 
 Expect a successful exit and zero PCM error across the overlap. Total frame
 counts can differ because the modeled clock starts at different times.
+Use `--require-identical` for a full-capture check. It requires equal frame
+counts and exact PCM at every original frame index. The report also shows
+the first differing frame and channel when the shared samples differ.
+The native `audio.timing.txt` and Renode `capture.wav.timing.txt` record
+the first and last frame service times in virtual nanoseconds. Renode
+services audio on a 1 µs grid. These files locate the capture on each
+runner's timeline.
 
 For the timing-sensitive variant, substitute `guests/audio_dma_tx_irq.rs` in
 the build command and use fresh output folders. It uses a smaller ring and
