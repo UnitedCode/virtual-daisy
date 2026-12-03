@@ -224,6 +224,48 @@ fn tim2_pwm_routes_steady_edges_through_gpio_af1() {
 }
 
 #[test]
+fn tim2_compare_latches_both_pin_levels_and_freezes_them() {
+    const TIM2: u32 = 0x40000000;
+    const GPIOA: u32 = 0x58020000;
+    let mut code = firmware();
+    code[0x80..0x84].copy_from_slice(&[0x30, 0xbf, 0xfe, 0xe7]); // WFI; b .
+    let mut m = Machine::from_binary(Board::Rev5, &code).unwrap();
+    m.write32(0x580244e0, 1).unwrap();
+    m.write32(0x580244e8, 1).unwrap();
+    let moder = m.read32(GPIOA).unwrap();
+    m.write32(GPIOA, (moder & !15) | 10).unwrap();
+    m.write32(GPIOA + 0x20, 0x11).unwrap();
+    for (offset, value) in [
+        (0x28, 63),
+        (0x2c, 9),
+        (0x34, 3),
+        (0x38, 6),
+        (0x18, (4 << 4) | (5 << 12)),
+        (0x20, 0x11),
+        (0x14, 1),
+        (0x18, (1 << 4) | (2 << 12)),
+        (0, 1),
+    ] {
+        m.write32(TIM2 + offset, value).unwrap();
+    }
+    for (time, state) in [(2_000, 2), (3_000, 3), (6_000, 1), (11_000, 1)] {
+        m.run_until(time, 500).unwrap();
+        assert_eq!(m.read32(GPIOA + 0x10).unwrap() & 3, state);
+    }
+
+    m.write32(TIM2 + 0x18, 0).unwrap();
+    m.run_until(19_000, 500).unwrap();
+    assert_eq!(m.read32(GPIOA + 0x10).unwrap() & 3, 1);
+    m.write32(TIM2 + 0x18, (2 << 4) | (1 << 12)).unwrap();
+    for (time, state) in [(22_000, 1), (23_000, 0), (26_000, 2)] {
+        m.run_until(time, 500).unwrap();
+        assert_eq!(m.read32(GPIOA + 0x10).unwrap() & 3, state);
+    }
+    m.write32(TIM2 + 0x20, 0x33).unwrap();
+    assert_eq!(m.read32(GPIOA + 0x10).unwrap() & 3, 1);
+}
+
+#[test]
 fn tim2_captures_alternate_pin_edges_with_prescale_and_overcapture() {
     const TIM2: u32 = 0x40000000;
     const GPIOA: u32 = 0x58020000;

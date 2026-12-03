@@ -17,7 +17,7 @@ pub struct Timer {
     arr: u32,
     compare: [u32; 4],
     capture_edges: [u8; 4],
-    toggle_levels: u8,
+    compare_levels: u8,
     counter: u32,
 }
 impl Default for Timer {
@@ -33,7 +33,7 @@ impl Default for Timer {
             arr: u32::MAX,
             compare: [0; 4],
             capture_edges: [0; 4],
-            toggle_levels: 0,
+            compare_levels: 0,
             counter: 0,
         }
     }
@@ -106,7 +106,7 @@ impl Timer {
                 for (index, channel) in (first_channel..first_channel + 2).enumerate() {
                     let mode = (value >> (index * 8)) & 0xff;
                     match mode & 3 {
-                        0 if mode & !0x78 == 0 && !matches!((mode >> 4) & 7, 1 | 2) => {}
+                        0 if mode & !0x78 == 0 => {}
                         1 | 2 if mode & !0xf == 0 => {}
                         _ => return Err("unsupported TIM2 compare mode or input capture filter"),
                     }
@@ -125,9 +125,9 @@ impl Timer {
                     }
                     let mask = 1 << channel;
                     if self.output_reference(channel) {
-                        self.toggle_levels |= mask;
+                        self.compare_levels |= mask;
                     } else {
-                        self.toggle_levels &= !mask;
+                        self.compare_levels &= !mask;
                     }
                 }
                 self.regs[register] = value;
@@ -219,7 +219,7 @@ impl Timer {
     }
     fn output_reference(&self, channel: usize) -> bool {
         match self.output_mode(channel) {
-            3 => self.toggle_levels & (1 << channel) != 0,
+            0..=3 => self.compare_levels & (1 << channel) != 0,
             5 => true,
             mode @ (6 | 7) => {
                 let compare = self.compare[channel];
@@ -292,7 +292,7 @@ impl Timer {
     fn latch_compares(&mut self, start: u32, steps: u32, wraps: bool, periods: u128) {
         if (steps == 0 && !wraps && periods == 0)
             || (self.regs[4] & COMPARE_FLAGS == COMPARE_FLAGS
-                && (0..4).all(|channel| self.output_mode(channel) != 3))
+                && (0..4).all(|channel| !matches!(self.output_mode(channel), 1..=3)))
         {
             return;
         }
@@ -317,11 +317,16 @@ impl Timer {
             {
                 matched |= 1 << (channel + 1);
             }
-            if compare <= self.arr
-                && self.output_mode(channel) == 3
-                && (crossed ^ reload_match ^ !periods.is_multiple_of(2))
-            {
-                self.toggle_levels ^= 1 << channel;
+            if compare <= self.arr && (crossed || reload_match || periods != 0) {
+                let mask = 1 << channel;
+                match self.output_mode(channel) {
+                    1 => self.compare_levels |= mask,
+                    2 => self.compare_levels &= !mask,
+                    3 if crossed ^ reload_match ^ !periods.is_multiple_of(2) => {
+                        self.compare_levels ^= mask;
+                    }
+                    _ => {}
+                }
             }
         }
         self.regs[4] |= matched;
@@ -394,7 +399,7 @@ impl Timer {
                     continue;
                 }
                 let output_edge = outputs & (1 << (channel * 4)) != 0
-                    && matches!(self.output_mode(channel), 3 | 6 | 7);
+                    && matches!(self.output_mode(channel), 1..=3 | 6 | 7);
                 if (enabled & (1 << (channel + 1)) == 0 && !output_edge) || compare > self.arr {
                     continue;
                 }
