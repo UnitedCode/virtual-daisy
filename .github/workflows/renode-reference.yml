@@ -22,8 +22,8 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_RELEASE_LTO: "false"
-      VIRTUAL_DAISY_REFERENCE: ${{ runner.temp }}/daisy-reference
-      RENODE_RUNTIME: ${{ runner.temp }}/renode
+      VIRTUAL_DAISY_REFERENCE: ${{ github.workspace }}/target/daisy-reference
+      RENODE_RUNTIME: ${{ github.workspace }}/target/renode
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
