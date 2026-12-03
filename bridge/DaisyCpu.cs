@@ -48,7 +48,12 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         protected override void OnLeavingResetState() {
             // Renode reads the reset vectors before the translated CPU runs.
             ReadingResetVectors = true;
-            try { base.OnLeavingResetState(); }
+            try {
+                base.OnLeavingResetState();
+                // Keep the vectors selected for this boot. Some conformance
+                // guests start in ITCM instead of the board's flash.
+                if(EmulationState == EmulationCPUState.Running) InitVectorTableOffset ??= VectorTableOffset;
+            }
             finally { ReadingResetVectors = false; }
         }
         // Called by the guarded BaseCPU ReportProgress adapter. Only the Rust

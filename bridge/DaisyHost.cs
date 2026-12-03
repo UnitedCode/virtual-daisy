@@ -142,8 +142,7 @@ public static class DaisyHost
         var cpu = (CortexM)machine["sysbus.cpu"];
         if(((DaisyCortexM)cpu).FetchTagVersion!=19) throw new InvalidOperationException("Missing native instruction-fetch/runtime adapter");
         Console.WriteLine("Native instruction-fetch tag verified");
-        cpu.InitVectorTableOffset = 0x08000000;
-        cpu.VectorTableOffset = cpu.InitVectorTableOffset.Value;
+        cpu.VectorTableOffset = 0x08000000;
         cpu.SP = bus.ReadDoubleWord(0x08000000);
         cpu.PC = bus.ReadDoubleWord(0x08000004);
         ((DaisyRcc)machine["sysbus.rcc"]).ConnectCpuClock(hz => {
