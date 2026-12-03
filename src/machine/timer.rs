@@ -1,10 +1,10 @@
-//! TIM2 internal-clock edge-aligned counter, update and compare interrupts.
+//! TIM2 internal-clock counter, output compare and input capture.
 use crate::clock::Rate;
 
 const NS_PER_SECOND: u128 = 1_000_000_000;
 const COMPARE_FLAGS: u32 = 0x1e;
-const CAPTURE_OR_COMPARE_OUTPUT: u32 = 0x7878;
-const OUTPUT_ENABLE_OR_POLARITY: u32 = 0x3333;
+const CAPTURE_SELECTION: u32 = 0x0303;
+const CHANNEL_ENABLE_OR_POLARITY: u32 = 0xbbbb;
 
 pub struct Timer {
     regs: [u32; 21],
@@ -16,6 +16,7 @@ pub struct Timer {
     psc: u32,
     arr: u32,
     compare: [u32; 4],
+    capture_edges: [u8; 4],
     toggle_levels: u8,
     counter: u32,
 }
@@ -31,15 +32,23 @@ impl Default for Timer {
             psc: 0,
             arr: u32::MAX,
             compare: [0; 4],
+            capture_edges: [0; 4],
             toggle_levels: 0,
             counter: 0,
         }
     }
 }
 impl Timer {
-    pub fn read(&self, offset: u32) -> Result<u32, &'static str> {
+    fn register_index(offset: u32) -> Result<usize, &'static str> {
         if !offset.is_multiple_of(4) || offset > 0x50 {
             return Err("unsupported TIM2 register");
+        }
+        Ok(offset as usize / 4)
+    }
+    pub fn read(&mut self, offset: u32) -> Result<u32, &'static str> {
+        let register = Self::register_index(offset)?;
+        if (13..=16).contains(&register) && self.channel_mode(register - 13) & 3 != 0 {
+            self.regs[4] &= !(1 << (register - 12));
         }
         Ok(match offset {
             0x14 => 0,
@@ -47,24 +56,16 @@ impl Timer {
                 (self.counter & 0x7fff_ffff) | ((self.regs[4] & 1) << 31)
             }
             0x24 => self.counter,
-            _ => self.regs[offset as usize / 4],
+            _ => self.regs[register],
         })
     }
     pub fn write(&mut self, offset: u32, value: u32) -> Result<(), &'static str> {
-        self.read(offset)?;
+        let register = Self::register_index(offset)?;
         if matches!(offset, 4 | 8) && value != 0 {
             return Err("TIM2 trigger and slave modes are unsupported");
         }
-        if matches!(offset, 0x18 | 0x1c)
-            && (value & !CAPTURE_OR_COMPARE_OUTPUT != 0
-                || [4, 12]
-                    .into_iter()
-                    .any(|shift| matches!((value >> shift) & 7, 1 | 2)))
-        {
-            return Err("TIM2 CCMR supports frozen, toggle, forced and PWM output modes");
-        }
-        if offset == 0x20 && value & !OUTPUT_ENABLE_OR_POLARITY != 0 {
-            return Err("TIM2 CCER supports output enable and polarity only");
+        if offset == 0x20 && value & !CHANNEL_ENABLE_OR_POLARITY != 0 {
+            return Err("TIM2 CCER supports channel enable and polarity only");
         }
         if offset == 0xc && value & !(1 | COMPARE_FLAGS) != 0 {
             return Err("TIM2 supports update and compare interrupts");
@@ -87,12 +88,41 @@ impl Timer {
                     self.update(false);
                     self.counter = self.reload_count();
                 }
+                if self.uses_input_capture() {
+                    for channel in 0..4 {
+                        if value & (1 << (channel + 1)) != 0 && self.channel_mode(channel) & 3 != 0
+                        {
+                            self.latch_capture(channel);
+                        }
+                    }
+                }
                 self.regs[4] |= value & COMPARE_FLAGS;
             }
             0x18 | 0x1c => {
-                let register = (offset / 4) as usize;
                 let first_channel = (register - 6) * 2;
+                if value & !0xffff != 0 {
+                    return Err("unsupported TIM2 CCMR bits");
+                }
+                for (index, channel) in (first_channel..first_channel + 2).enumerate() {
+                    let mode = (value >> (index * 8)) & 0xff;
+                    match mode & 3 {
+                        0 if mode & !0x78 == 0 && !matches!((mode >> 4) & 7, 1 | 2) => {}
+                        1 | 2 if mode & !0xf == 0 => {}
+                        _ => return Err("unsupported TIM2 compare mode or input capture filter"),
+                    }
+                    if (mode ^ self.channel_mode(channel)) & 3 != 0
+                        && self.regs[8] & (1 << (channel * 4)) != 0
+                    {
+                        return Err(
+                            "disable the TIM2 channel before changing its capture selection",
+                        );
+                    }
+                }
                 for channel in first_channel..first_channel + 2 {
+                    let new_mode = (value >> ((channel % 2) * 8)) & 0xff;
+                    if (self.channel_mode(channel) ^ new_mode) & 0xf != 0 {
+                        self.capture_edges[channel] = 0;
+                    }
                     let mask = 1 << channel;
                     if self.output_reference(channel) {
                         self.toggle_levels |= mask;
@@ -107,6 +137,17 @@ impl Timer {
                     }
                 }
             }
+            0x20 => {
+                let disabled = self.regs[8] & !value & 0x1111;
+                if disabled != 0 {
+                    for (channel, edges) in self.capture_edges.iter_mut().enumerate() {
+                        if disabled & (1 << (channel * 4)) != 0 {
+                            *edges = 0;
+                        }
+                    }
+                }
+                self.regs[8] = value;
+            }
             0x24 => self.counter = value,
             0x28 => self.regs[10] = value & 0xffff,
             0x2c => {
@@ -116,22 +157,65 @@ impl Timer {
                 }
             }
             0x34..=0x40 => {
-                let register = (offset / 4) as usize;
-                self.regs[register] = value;
                 let channel = register - 13;
-                if !self.compare_preloaded(channel) {
-                    self.compare[channel] = value;
+                if self.channel_mode(channel) & 3 == 0 {
+                    self.regs[register] = value;
+                    if !self.compare_preloaded(channel) {
+                        self.compare[channel] = value;
+                    }
                 }
             }
-            _ => self.regs[offset as usize / 4] = value,
+            _ => self.regs[register] = value,
         }
         Ok(())
     }
     fn compare_preloaded(&self, channel: usize) -> bool {
-        self.regs[6 + channel / 2] & (1 << (3 + (channel % 2) * 8)) != 0
+        let mode = self.channel_mode(channel);
+        mode & 3 == 0 && mode & 8 != 0
+    }
+    fn channel_mode(&self, channel: usize) -> u32 {
+        (self.regs[6 + channel / 2] >> ((channel % 2) * 8)) & 0xff
     }
     fn output_mode(&self, channel: usize) -> u32 {
-        (self.regs[6 + channel / 2] >> (4 + (channel % 2) * 8)) & 7
+        (self.channel_mode(channel) >> 4) & 7
+    }
+    pub fn uses_input_capture(&self) -> bool {
+        (self.regs[6] | self.regs[7]) & CAPTURE_SELECTION != 0
+    }
+    pub fn capture_edge(&mut self, input: usize, high: bool) {
+        for channel in 0..4 {
+            let mode = self.channel_mode(channel);
+            let source = match mode & 3 {
+                1 => channel,
+                2 => channel ^ 1,
+                _ => continue,
+            };
+            let control = (self.regs[8] >> (channel * 4)) & 0xf;
+            if source != input || control & 1 == 0 {
+                continue;
+            }
+            let matches_edge = match control & 0xa {
+                0 => high,
+                2 => !high,
+                0xa => true,
+                _ => false,
+            };
+            if matches_edge {
+                self.capture_edges[channel] += 1;
+                if self.capture_edges[channel] == 1 << ((mode >> 2) & 3) {
+                    self.capture_edges[channel] = 0;
+                    self.latch_capture(channel);
+                }
+            }
+        }
+    }
+    fn latch_capture(&mut self, channel: usize) {
+        let flag = 1 << (channel + 1);
+        if self.regs[4] & flag != 0 {
+            self.regs[4] |= flag << 8;
+        }
+        self.regs[4] |= flag;
+        self.regs[13 + channel] = self.counter;
     }
     fn output_reference(&self, channel: usize) -> bool {
         match self.output_mode(channel) {
@@ -153,7 +237,7 @@ impl Timer {
         let mut driven = 0;
         let mut levels = 0;
         for channel in 0..4 {
-            if enable & (1 << (channel * 4)) == 0 {
+            if enable & (1 << (channel * 4)) == 0 || self.channel_mode(channel) & 3 != 0 {
                 continue;
             }
             driven |= 1 << channel;
@@ -217,6 +301,9 @@ impl Timer {
         let reload = self.reload_count();
         let mut matched = 0;
         for (channel, &compare) in self.compare.iter().enumerate() {
+            if self.channel_mode(channel) & 3 != 0 {
+                continue;
+            }
             let crossed = if down {
                 compare < start && compare >= end
             } else {
@@ -303,6 +390,9 @@ impl Timer {
         let outputs = self.regs[8] & 0x1111;
         if enabled != 0 || outputs != 0 {
             for (channel, &compare) in self.compare.iter().enumerate() {
+                if self.channel_mode(channel) & 3 != 0 {
+                    continue;
+                }
                 let output_edge = outputs & (1 << (channel * 4)) != 0
                     && matches!(self.output_mode(channel), 3 | 6 | 7);
                 if (enabled & (1 << (channel + 1)) == 0 && !output_edge) || compare > self.arr {
@@ -492,6 +582,28 @@ mod tests {
     }
 
     #[test]
+    fn input_capture_interrupt_follows_the_capture_flag() {
+        let mut t = configured(1);
+        t.write(0x18, 1).unwrap(); // TI1, no input prescale.
+        t.write(0x20, 0xb).unwrap(); // Capture both edges.
+        t.write(0xc, 2).unwrap();
+        t.advance(3000, MHZ);
+        assert!(!t.irq());
+        t.capture_edge(0, true);
+        assert!(t.irq());
+        t.advance(2000, MHZ);
+        t.capture_edge(0, false);
+        assert_eq!(t.read(0x10).unwrap() & 0x202, 0x202);
+        t.write(0x34, 7).unwrap(); // The input capture register is read-only.
+        assert_eq!(t.read(0x34).unwrap(), 5);
+        assert!(!t.irq());
+        assert_eq!(t.read(0x10).unwrap() & 0x202, 0x200);
+        t.write(0x20, 0).unwrap();
+        t.capture_edge(0, true);
+        assert!(!t.irq());
+    }
+
+    #[test]
     fn toggle_output_follows_compare_matches_with_flags_already_set() {
         let mut t = configured(1);
         t.write(0x34, 3).unwrap();
@@ -597,7 +709,7 @@ mod tests {
             assert_eq!(split.read(0x24).unwrap(), reload);
             assert_eq!(split.next_ns(rate), Some(1));
             split.advance(1, rate);
-            for t in [&whole, &split] {
+            for t in [&mut whole, &mut split] {
                 assert!(t.irq());
                 assert_eq!(t.read(0x24).unwrap(), 0);
                 assert_eq!(t.next_ns(rate), Some(deadline));
