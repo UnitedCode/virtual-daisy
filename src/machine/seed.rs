@@ -609,12 +609,18 @@ impl Seed {
         }
         Ok(())
     }
-    pub(super) fn drive_pin(&mut self, port: u8, pin: u8, high: bool) -> Result<(), &'static str> {
+    pub(super) fn set_external_pin(
+        &mut self,
+        port: u8,
+        pin: u8,
+        level: Option<bool>,
+    ) -> Result<(), &'static str> {
         if port > 10 || pin > 15 {
             return Err("GPIO port/pin outside A0..K15");
         }
-        self.update_gpio(usize::from(port), |gpio| {
-            gpio.drive_pin(u32::from(pin), high)
+        self.update_gpio(usize::from(port), |gpio| match level {
+            Some(high) => gpio.drive_pin(u32::from(pin), high),
+            None => gpio.release_pin(u32::from(pin)),
         })
     }
     pub(super) fn receive_serial(&mut self, bytes: &[u8]) -> Result<(), &'static str> {

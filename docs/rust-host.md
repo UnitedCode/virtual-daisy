@@ -60,9 +60,11 @@ ADC1 and ADC2 call `adc_input` at each sampling deadline. A software-triggered
 regular sequence can sample up to 16 ranks. Read each result through ADC_DR.
 
 Firmware can route digital GPIO inputs to EXTI lines 0–15 through SYSCFG.
-Rising and falling edges from `pins` or `Machine::drive_pin` can raise an IRQ
-or wake a core waiting with WFE. For a contact that changes while firmware
-sleeps, return its next transition time from `next_event`.
+Use `Machine::drive_pin` to close a contact at a given level and
+`Machine::release_pin` to let the pad follow its pull resistor. Resulting
+edges can feed EXTI or TIM2 input capture. For a carrier contact that
+changes while firmware sleeps, return its next transition time from
+`next_event`.
 
 A master write that uses I²C `RELOAD` reaches the carrier as one byte slice.
 The bus stays busy through `TCR` and through software-end `TC`, until STOP.

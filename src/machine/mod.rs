@@ -572,7 +572,14 @@ impl Machine {
     pub fn drive_pin(&mut self, port: u8, pin: u8, high: bool) -> Result<(), Error> {
         self.seed
             .borrow_mut()
-            .drive_pin(port, pin, high)
+            .set_external_pin(port, pin, Some(high))
+            .map_err(Error::from)
+    }
+    /// Remove the external drive from a GPIO contact so the modeled pad can follow its pull.
+    pub fn release_pin(&mut self, port: u8, pin: u8) -> Result<(), Error> {
+        self.seed
+            .borrow_mut()
+            .set_external_pin(port, pin, None)
             .map_err(Error::from)
     }
     /// Current CPU registers, useful when comparing firmware probes.
