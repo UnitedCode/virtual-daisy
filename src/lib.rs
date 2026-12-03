@@ -235,6 +235,9 @@ impl Peripheral {
     pub(crate) fn drive_alternate_pin(&mut self, pin: u32, af: u32, level: Option<bool>) {
         self.gpio.alternate(pin, af, level);
     }
+    pub(crate) fn alternate_pin_selected(&self, pin: usize, af: usize) -> bool {
+        self.gpio.alternate_selected(pin, af)
+    }
     /// Attach this QSPI controller to a shared architecture's mapped memory.
     pub fn attach_memory(&mut self, memory: &mut memory::SystemMemory) -> Result<(), &'static str> {
         if self.kind != 8 {

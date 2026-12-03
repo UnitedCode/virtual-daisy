@@ -1392,3 +1392,17 @@ pull resistor. The native TIM2 model releases the pin when the channel
 is disabled or the timer resets. The tests cover an external high on
 PA0 while TIM2 drives it low and after TIM2 releases it.
 [STM32H750 reference manual, section 11.3.12](https://www.st.com/resource/en/reference_manual/dm00314099-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=537)
+
+### TIM2 input capture (v0.2.85)
+
+TIM2 can latch the running count on a rising or falling edge from an AF1 pin.
+Each channel can use its own input or its paired channel's input. Rising,
+falling and both-edge modes can capture every edge or divide the edge count by
+two, four or eight. Reading CCR clears the capture flag. The overcapture flag stays set
+until firmware clears it through SR.
+
+The native machine test drives PA0 at counts 8, 10, 17 and 24. Channel 1
+captures the second rising edge at 17. Channel 2 captures both falling edges
+and leaves the count 24 with overcapture set. A Renode peripheral probe that
+feeds those same counts and TI1 levels produces the same register values.
+Digital filters and trigger-driven capture are outside this model.

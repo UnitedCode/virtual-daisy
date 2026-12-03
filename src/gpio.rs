@@ -13,6 +13,14 @@ pub struct Gpio {
     lock_active: bool,
 }
 impl Gpio {
+    fn alternate_function(&self, pin: usize) -> usize {
+        ((self.registers[8 + pin / 8] >> ((pin % 8) * 4)) & 15) as usize
+    }
+
+    pub(crate) fn alternate_selected(&self, pin: usize, af: usize) -> bool {
+        (self.registers[0] >> (pin * 2)) & 3 == 2 && self.alternate_function(pin) == af
+    }
+
     pub fn release(&mut self, pin: u32) {
         if pin < 16 {
             self.external_mask &= !(1 << pin);
@@ -52,8 +60,7 @@ impl Gpio {
             let output = if mode == 1 {
                 Some(self.registers[5] & (1 << pin) != 0)
             } else if mode == 2 {
-                let af = (self.registers[8 + pin / 8] >> ((pin % 8) * 4)) & 15;
-                let af = af as usize;
+                let af = self.alternate_function(pin);
                 (self.alternate_driven[af] & (1 << pin) != 0)
                     .then_some(self.alternate_levels[af] & (1 << pin) != 0)
             } else {

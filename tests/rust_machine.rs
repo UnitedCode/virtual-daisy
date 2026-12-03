@@ -224,6 +224,57 @@ fn tim2_pwm_routes_steady_edges_through_gpio_af1() {
 }
 
 #[test]
+fn tim2_captures_alternate_pin_edges_with_prescale_and_overcapture() {
+    const TIM2: u32 = 0x40000000;
+    const GPIOA: u32 = 0x58020000;
+    let mut code = firmware();
+    code[0x80..0x84].copy_from_slice(&[0x30, 0xbf, 0xfe, 0xe7]); // WFI; b .
+    let mut m = Machine::from_binary(Board::Rev5, &code).unwrap();
+    m.write32(0x580244e0, 1).unwrap(); // GPIOA clock.
+    m.write32(0x580244e8, 1).unwrap(); // TIM2 clock.
+    let moder = m.read32(GPIOA).unwrap();
+    m.write32(GPIOA, (moder & !3) | 2).unwrap();
+    for (offset, value) in [
+        (0x28, 63),           // 1 MHz counter.
+        (0x14, 1),            // Apply PSC.
+        (0x10, 0),            // Clear initialization flags.
+        (0x18, 5 | (2 << 8)), // CH1 captures every other TI1 edge. CH2 also uses TI1.
+        (0x20, 1 | (3 << 4)), // CH1 rising and CH2 falling.
+        (0, 1),
+    ] {
+        m.write32(TIM2 + offset, value).unwrap();
+    }
+    m.drive_pin(0, 0, true).unwrap(); // AF0 is disconnected from TIM2.
+    m.drive_pin(0, 0, false).unwrap();
+    assert_eq!(m.read32(TIM2 + 0x10).unwrap() & 6, 0);
+    m.write32(GPIOA + 0x20, 1).unwrap(); // PA0 uses TIM2 AF1.
+
+    for (time, level) in [
+        (8_000, true),
+        (10_000, false),
+        (17_000, true),
+        (24_000, false),
+    ] {
+        m.run_until(time, 500).unwrap();
+        m.drive_pin(0, 0, level).unwrap();
+    }
+    let compare_flags = (1 << 1) | (1 << 2);
+    let overcapture = 1 << 10;
+    assert_eq!(
+        m.read32(TIM2 + 0x10).unwrap() & (compare_flags | overcapture),
+        compare_flags | overcapture
+    );
+    assert_eq!(m.read32(TIM2 + 0x34).unwrap(), 17);
+    assert_eq!(m.read32(TIM2 + 0x38).unwrap(), 24);
+    assert_eq!(
+        m.read32(TIM2 + 0x10).unwrap() & (compare_flags | overcapture),
+        overcapture
+    );
+    m.write32(TIM2 + 0x10, !overcapture).unwrap();
+    assert_eq!(m.read32(TIM2 + 0x10).unwrap() & overcapture, 0);
+}
+
+#[test]
 fn i2c_reload_keeps_a_single_carrier_write_and_busy_until_stop() {
     use std::{cell::RefCell, rc::Rc};
     use virtual_daisy::machine::{Carrier, Error};

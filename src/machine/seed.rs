@@ -14,6 +14,14 @@ use std::{
 };
 use zmu_cortex_m::{bus::Bus, core::fault::Fault};
 
+// TIM2_CH1–4 alternate-function 1 routes on the reference platform.
+const TIM2_ROUTES: [&[(usize, usize)]; 4] = [
+    &[(0, 0), (0, 5), (0, 15)],
+    &[(0, 1), (1, 3)],
+    &[(0, 2), (1, 10)],
+    &[(0, 3), (1, 11)],
+];
+
 /// External devices attached to a Seed. Default methods leave them disconnected.
 pub trait Carrier {
     /// External input mask and levels for each GPIO port A–K, at this board time.
@@ -474,20 +482,13 @@ impl Seed {
         }
     }
     fn sync_timer_pins(&mut self) -> Result<(), &'static str> {
-        // AF1 pin routes used by the reference platform for TIM2_CH1–4.
-        const ROUTES: [&[(usize, u32)]; 4] = [
-            &[(0, 0), (0, 5), (0, 15)],
-            &[(0, 1), (1, 3)],
-            &[(0, 2), (1, 10)],
-            &[(0, 3), (1, 11)],
-        ];
         let (driven, levels) = self.timer.output_state();
         let (previous_driven, previous_levels) = self.timer_pins;
         let changed = (previous_driven ^ driven) | (previous_levels ^ levels);
         if changed == 0 {
             return Ok(());
         }
-        for (channel, pins) in ROUTES.into_iter().enumerate() {
+        for (channel, pins) in TIM2_ROUTES.into_iter().enumerate() {
             let mask = 1 << channel;
             if changed & mask == 0 {
                 continue;
@@ -495,7 +496,7 @@ impl Seed {
             let level = (driven & mask != 0).then_some(levels & mask != 0);
             for &(port, pin) in pins {
                 self.update_gpio(port, |gpio| {
-                    gpio.drive_alternate_pin(pin, 1, level);
+                    gpio.drive_alternate_pin(pin as u32, 1, level);
                     Ok(())
                 })?;
             }
@@ -577,14 +578,29 @@ impl Seed {
         port: usize,
         update: impl FnOnce(&mut Peripheral) -> Result<(), &'static str>,
     ) -> Result<(), &'static str> {
+        let capture = port <= 1 && self.timer.uses_input_capture() && self.active(0x40000000);
         let gpio = &mut self.gpio[port];
-        if !self.exti.watches_gpio() {
+        if !self.exti.watches_gpio() && !capture {
             return update(gpio);
         }
         let before = gpio.read(0x10)? as u16;
         update(gpio)?;
-        self.exti
-            .observe_gpio(port, before, gpio.read(0x10)? as u16);
+        let after = gpio.read(0x10)? as u16;
+        self.exti.observe_gpio(port, before, after);
+        if capture {
+            let changed = before ^ after;
+            for (channel, pins) in TIM2_ROUTES.into_iter().enumerate() {
+                for &(route_port, pin) in pins {
+                    let mask = 1 << pin;
+                    if route_port == port
+                        && changed & mask != 0
+                        && gpio.alternate_pin_selected(pin, 1)
+                    {
+                        self.timer.capture_edge(channel, after & mask != 0);
+                    }
+                }
+            }
+        }
         Ok(())
     }
     pub(super) fn drive_pin(&mut self, port: u8, pin: u8, high: bool) -> Result<(), &'static str> {
