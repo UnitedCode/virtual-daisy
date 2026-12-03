@@ -2,7 +2,7 @@
 //! The same unmodified ARM guests run by the Renode reference harness.
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -507,7 +507,9 @@ fn full_duplex_dma_preserves_stereo_frame_order() {
 #[test]
 #[ignore = "requires rustup target add thumbv7em-none-eabihf"]
 fn masked_tx_irq_delays_the_first_loopback_samples_then_recovers() {
-    let input: Vec<_> = (0..2000)
+    // Renode's WAV input requires at least one second. The guest only uses
+    // the first 20 ms, including its transmit interrupt mask window.
+    let input: Vec<_> = (0..48_014)
         .map(|i| {
             [
                 0.2 * (i as f32 * 0.081).sin() + 0.05,
@@ -515,6 +517,7 @@ fn masked_tx_irq_delays_the_first_loopback_samples_then_recovers() {
             ]
         })
         .collect();
+    let fixture_output = std::env::var_os("VIRTUAL_DAISY_LOOPBACK_OUT").map(PathBuf::from);
     let [unmasked, masked] = [&[][..], &["--cfg", "mask_tx"]].map(|flags| {
         let (directory, image) = guest_with_flags("audio_dma_tx_irq", flags);
         let mut machine = Machine::from_elf(Board::Rev5, &image).unwrap();
@@ -527,8 +530,15 @@ fn masked_tx_irq_delays_the_first_loopback_samples_then_recovers() {
         assert_eq!((stats.underruns, stats.overruns), (0, 0));
         assert_eq!(stats.first_rate.unwrap().hz(), 62_500.);
         assert_eq!(machine.read32(0xe000_ed28).unwrap(), 0);
+        let output = machine.take_audio();
+        if let Some(path) = fixture_output.as_ref().filter(|_| !flags.is_empty()) {
+            fs::create_dir(path).expect("choose a new loopback fixture directory");
+            fs::write(path.join("firmware.elf"), &image).unwrap();
+            write_stereo_wav(&path.join("input.wav"), 48_014, &input);
+            write_stereo_wav(&path.join("rust.wav"), 62_500, &output);
+        }
         fs::remove_dir_all(directory).unwrap();
-        machine.take_audio()
+        output
     });
     assert!(masked.len() > 1200);
     let first_signal =
@@ -541,6 +551,19 @@ fn masked_tx_irq_delays_the_first_loopback_samples_then_recovers() {
         masked[recovered..] == unmasked[recovered..],
         "loopback did not recover after one transmit ring"
     );
+}
+fn write_stereo_wav(path: &Path, sample_rate: u32, frames: &[[f32; 2]]) {
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(path, spec).unwrap();
+    for &sample in frames.iter().flatten() {
+        writer.write_sample(sample).unwrap();
+    }
+    writer.finalize().unwrap();
 }
 fn compare(machine: &mut Machine, address: u32, count: u32, filename: &str) {
     let words: Vec<_> = (0..count)

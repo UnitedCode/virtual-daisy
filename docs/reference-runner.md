@@ -178,6 +178,10 @@ matches all 1,247 frames across Rust and Renode. The first signal moves from
 frame 5 to frame 14 when the mask is enabled. Use `--instruction-pacing
 one-cycle` and `--resample-input` for this comparison.
 
+GitHub's **Renode reference** job compares the complete masked-loopback capture.
+The job checks the frame count and every stereo sample, and saves both WAVs
+with the comparison output.
+
 `cpu`, `storage`, `timing` and `probe` run standalone ARM conformance programs
 and their negative controls. They still take an ELF for artifact provenance, but
 do not test that application's audio. `run`, `startup`, `settings`, `levels` and
