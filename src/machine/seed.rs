@@ -104,6 +104,7 @@ pub struct Seed {
     next_audio: Option<u64>,
     sample_rate: Option<Rate>,
     audio_capture: AudioCaptureStats,
+    pub(super) audio_frame_span_ns: Option<(u64, u64)>,
     captured: Vec<[f32; 2]>,
     serial_output: Vec<(u64, u8)>,
     pub(super) reset_requested: bool,
@@ -183,6 +184,7 @@ impl Seed {
             next_audio: None,
             sample_rate: None,
             audio_capture: AudioCaptureStats::default(),
+            audio_frame_span_ns: None,
             captured: Vec::new(),
             serial_output: Vec::new(),
             reset_requested: false,
@@ -417,6 +419,10 @@ impl Seed {
                     .unwrap()
                     .1
                     .audio_frame_with_codec(&mut self.codec, sample, false)?;
+                let first = self
+                    .audio_frame_span_ns
+                    .map_or(self.now, |(first, _)| first);
+                self.audio_frame_span_ns = Some((first, self.now));
                 self.pump_dma()?;
             }
         }

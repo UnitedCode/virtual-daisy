@@ -316,6 +316,17 @@ pub fn run(args: &[OsString]) -> Result<()> {
         stats.frames,stats.underruns,stats.overruns,stats.mixed_sample_rates,
         failure.as_deref().unwrap_or("none")
     );
+    let frame_time =
+        |time: Option<u64>| time.map_or_else(|| "none".to_owned(), |ns| ns.to_string());
+    let span = machine.audio_frame_span_ns();
+    fs::write(
+        directory.join("audio.timing.txt"),
+        format!(
+            "first_frame_service_ns={}\nlast_frame_service_ns={}\n",
+            frame_time(span.map(|(first, _)| first)),
+            frame_time(span.map(|(_, last)| last))
+        ),
+    )?;
     fs::write(directory.join("report.txt"), &report)?;
     if let Some(bytes) = input_image {
         fs::write(directory.join("input.wav"), bytes)?;

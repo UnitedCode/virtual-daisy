@@ -447,6 +447,11 @@ impl Machine {
     pub fn audio_capture_stats(&self) -> AudioCaptureStats {
         self.seed.borrow().audio_capture_stats()
     }
+    /// Board service times of the first and last generated frames, in nanoseconds.
+    /// The span covers the run, including drained audio and frames before SAI reset.
+    pub fn audio_frame_span_ns(&self) -> Option<(u64, u64)> {
+        self.seed.borrow().audio_frame_span_ns
+    }
     /// Snapshot the external flash chip, including completed firmware writes.
     pub fn nonvolatile_image(&self) -> Vec<u8> {
         self.seed.borrow().nonvolatile_image()

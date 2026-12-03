@@ -1109,6 +1109,7 @@ fn physical_codec_profiles_preserve_stereo_and_clock_frames() {
 #[test]
 fn sai_reset_keeps_undrained_audio_and_fifo_error_history() {
     let mut m = Machine::from_binary(Board::Rev7, &firmware()).unwrap();
+    assert_eq!(m.audio_frame_span_ns(), None);
     m.write32(0x580244f0, 1 << 22).unwrap();
     m.write32(0x58024450, 4).unwrap();
     m.write32(0x4001580c, 63).unwrap();
@@ -1127,6 +1128,7 @@ fn sai_reset_keeps_undrained_audio_and_fifo_error_history() {
     assert_eq!(stats.first_rate.unwrap().hz(), 62_500.);
     assert_eq!((stats.frames, stats.underruns, stats.overruns), (2, 1, 0));
     assert!(!stats.mixed_sample_rates);
+    assert_eq!(m.audio_frame_span_ns(), Some((16_000, 32_000)));
 }
 
 #[test]

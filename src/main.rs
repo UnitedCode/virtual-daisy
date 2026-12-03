@@ -247,6 +247,7 @@ impl Host<'_> {
             ".sai.bin",
             ".sai-probe.txt",
             ".sai-negative.txt",
+            ".wav.timing.txt",
         ] {
             let path = grade::artifact(&capture, suffix);
             if path.exists() {
