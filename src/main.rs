@@ -24,6 +24,7 @@ mod platform;
 mod probe;
 #[path = "../cpu/fixtures/psr_probe.rs"]
 mod psr_probe;
+mod rcc_gates_probe;
 #[cfg(feature = "rust-host")]
 mod rtt;
 mod sai_probe;
@@ -189,6 +190,7 @@ impl Host<'_> {
             ".instruction-clock.txt",
             ".tim2-pwm.bin",
             ".tim2-toggle.bin",
+            ".rcc-gates.bin",
             ".half.bin",
             ".half-site.bin",
             ".half.txt",
@@ -328,6 +330,7 @@ impl Host<'_> {
             "instruction-clock-coarse-control",
             "tim2-pwm",
             "tim2-toggle",
+            "rcc-gates",
             "half",
             "half-double-control",
             "fixed",
@@ -536,6 +539,13 @@ fn cpu_checks(host: &Host<'_>, tone: &Path) -> Result<()> {
         let result = fs::read(grade::artifact(&capture, &format!(".{probe}.bin")))?;
         tim2_pwm_probe::check(&result, probe == "tim2-toggle")?;
     }
+    guest::prepare(
+        host.directory,
+        "rcc_gates",
+        include_str!("../guests/rcc_gates.rs"),
+    )?;
+    let capture = host.boot("rcc-gates", tone, "rcc-gates")?;
+    rcc_gates_probe::check(&fs::read(grade::artifact(&capture, ".rcc-gates.bin"))?)?;
     guest::prepare(
         host.directory,
         "instruction_clock",
@@ -1065,6 +1075,7 @@ fn run(
             "ARM fixed conversions across 960 register cases: passed\n",
             "ARM half conversions across 6,144 register pairs: passed\n",
             "TIM2 PWM pin levels before and after an HSI clock change: passed\n",
+            "RCC AHB4/APB4 reset values and C1 GPIO clock gating: passed\n",
             "ARM SAI FIFO/mute IRQ87 and SDRAM rows/read-ahead/refresh IRQ48: passed\n",
             "CPU faults/FPU, QSPI/FLASH errors, DMA, mapped fetch and exception frames: passed\n",
             "All required negative controls: caught\n",

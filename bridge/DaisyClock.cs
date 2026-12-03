@@ -81,7 +81,19 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         public void Unregister(IPeripheral peripheral) { original.Unregister(peripheral); timers.Remove(peripheral);if(peripheral is IDaisyKernelClockSink sink) clockSinks.Remove(sink); }
         // Renode's instruction budget must follow the Rust RCC core clock too.
         // This does not turn its one-instruction pacing into M7 cycle timing.
-        public void ConnectCpuClock(Action<ulong> sink) { lock(sync) { coreClock=sink;PropagateClocks(); } }
+        public void ConnectCpuClock(Action<ulong> sink) {
+            lock(sync) {
+                coreClock=sink;
+                RestoreAhb4AndApb4Gates();
+                PropagateClocks();
+            }
+        }
+        private void RestoreAhb4AndApb4Gates() {
+            // Renode reads these enable bits from the bus registration state.
+            // Apply the STM32 reset values after registration and on reset.
+            original.WriteDoubleWord(0xe0,native.ReadDoubleWord(0xe0));
+            original.WriteDoubleWord(0xf4,native.ReadDoubleWord(0xf4));
+        }
         private void PropagateClocks() {
             ulong core=domain(native.State,0);
             if(core==ulong.MaxValue) throw new InvalidOperationException("Invalid core clock");
@@ -111,7 +123,14 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             }
             return clocks;
         }
-        public void Reset() { lock(sync) { original.Reset(); native.Reset();PropagateClocks(); } }
+        public void Reset() {
+            lock(sync) {
+                original.Reset();
+                native.Reset();
+                RestoreAhb4AndApb4Gates();
+                PropagateClocks();
+            }
+        }
         public long Size => 0x400;
         public IntPtr NativeState => native.State;
         public uint WithState(Func<IntPtr,uint> operation) {lock(sync) return operation(native.State);}
