@@ -187,6 +187,12 @@ negative control. Fixed-rate split advances preserve the exact integer elapsed
 nanoseconds; a rate change rounds the retained fraction down by less than one
 unit of the new fractional denominator. Functional instruction pacing remains.
 
+The CPU suite also checks TIM2 PWM and toggle outputs before and after an HSI
+clock switch. It saves the two GPIO results as `tim2-pwm.tim2-pwm.bin` and
+`tim2-toggle.tim2-toggle.bin`. To compare with the native host, set
+`VIRTUAL_DAISY_REFERENCE` to the CPU suite's output directory and run
+`cargo test --release --test arm_guests tim2_output -- --ignored`.
+
 The writeback and interrupt probes erase their temporary machine's internal flash
 through the modeled controller before installing their fixtures. This keeps their
 scratch area independent of the supplied firmware's size. ELF files stay unchanged;

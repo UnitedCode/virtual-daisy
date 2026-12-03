@@ -2,6 +2,15 @@
 use super::{checked, Result};
 use std::{fs, path::Path, process::Command};
 pub fn prepare(directory: &Path, name: &str, content: &str) -> Result<()> {
+    prepare_with_flags(directory, name, content, &[])
+}
+
+pub fn prepare_with_flags(
+    directory: &Path,
+    name: &str,
+    content: &str,
+    flags: &[&str],
+) -> Result<()> {
     let source = directory.join(format!("{name}-probe.rs"));
     let linker = directory.join(format!("{name}-probe.ld"));
     fs::write(&source, content)?;
@@ -26,6 +35,7 @@ pub fn prepare(directory: &Path, name: &str, content: &str) -> Result<()> {
             ))
             .arg("--crate-name")
             .arg(format!("daisy_{name}_probe"))
+            .args(flags)
             .arg(source)
             .arg("-o")
             .arg(directory.join(format!("{name}-probe.elf"))),
