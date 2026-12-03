@@ -8,6 +8,7 @@ on:
       - "Cargo.*"
       - "bridge/**"
       - "cpu/**"
+      - "examples/compare_audio.rs"
       - "guests/**"
       - "src/**"
       - "tests/arm_guests.rs"
@@ -23,6 +24,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_RELEASE_LTO: "false"
       VIRTUAL_DAISY_REFERENCE: ${{ github.workspace }}/target/daisy-reference
+      VIRTUAL_DAISY_LOOPBACK_OUT: ${{ github.workspace }}/target/daisy-loopback
       RENODE_RUNTIME: ${{ github.workspace }}/target/renode
     steps:
       - uses: actions/checkout@v4
@@ -52,6 +54,15 @@ jobs:
           cat "$VIRTUAL_DAISY_REFERENCE/cpu-summary.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Compare Rust guest results
         run: cargo test --locked --release --test arm_guests -- --ignored
+      - name: Compare the complete stereo loopback capture
+        shell: bash
+        run: |
+          VIRTUAL_DAISY_AUDIO_STEPS=2 cargo run --release --locked -- capture \
+            "$RENODE_RUNTIME" "$VIRTUAL_DAISY_REFERENCE/loopback" --board rev5 \
+            --elf "$VIRTUAL_DAISY_LOOPBACK_OUT/firmware.elf" "$VIRTUAL_DAISY_LOOPBACK_OUT/input.wav"
+          cargo run --release --locked --example compare_audio -- \
+            "$VIRTUAL_DAISY_LOOPBACK_OUT/rust.wav" "$VIRTUAL_DAISY_REFERENCE/loopback/capture.wav" \
+            --require-identical | tee "$VIRTUAL_DAISY_REFERENCE/loopback-comparison.txt"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -60,5 +71,8 @@ jobs:
             ${{ env.VIRTUAL_DAISY_REFERENCE }}/*.bin
             ${{ env.VIRTUAL_DAISY_REFERENCE }}/*.log
             ${{ env.VIRTUAL_DAISY_REFERENCE }}/*.txt
+            ${{ env.VIRTUAL_DAISY_REFERENCE }}/loopback/*.log
+            ${{ env.VIRTUAL_DAISY_REFERENCE }}/loopback/capture.wav
+            ${{ env.VIRTUAL_DAISY_LOOPBACK_OUT }}/*.wav
           if-no-files-found: ignore
           retention-days: 14
