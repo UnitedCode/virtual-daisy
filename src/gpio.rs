@@ -4,7 +4,8 @@ pub struct Gpio {
     registers: [u32; 10],
     external_mask: u16,
     external_levels: u16,
-    alternate: [u16; 16],
+    alternate_levels: [u16; 16],
+    alternate_driven: [u16; 16],
     input_levels: Option<u32>,
     lock_phase: u8,
     lock_candidate: u16,
@@ -52,7 +53,9 @@ impl Gpio {
                 Some(self.registers[5] & (1 << pin) != 0)
             } else if mode == 2 {
                 let af = (self.registers[8 + pin / 8] >> ((pin % 8) * 4)) & 15;
-                Some(self.alternate[af as usize] & (1 << pin) != 0)
+                let af = af as usize;
+                (self.alternate_driven[af] & (1 << pin) != 0)
+                    .then_some(self.alternate_levels[af] & (1 << pin) != 0)
             } else {
                 None
             };
@@ -72,12 +75,17 @@ impl Gpio {
         self.input_levels = Some(value);
         value
     }
-    pub fn alternate(&mut self, pin: u32, af: u32, high: bool) {
+    pub fn alternate(&mut self, pin: u32, af: u32, level: Option<bool>) {
         if pin < 16 && af < 16 {
-            if high {
-                self.alternate[af as usize] |= 1 << pin;
-            } else {
-                self.alternate[af as usize] &= !(1 << pin);
+            let af = af as usize;
+            let mask = 1 << pin;
+            match level {
+                Some(high) => {
+                    self.alternate_driven[af] |= mask;
+                    self.alternate_levels[af] =
+                        (self.alternate_levels[af] & !mask) | (u16::from(high) << pin);
+                }
+                None => self.alternate_driven[af] &= !mask,
             }
             self.input_levels = None;
         }

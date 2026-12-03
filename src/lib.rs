@@ -232,8 +232,8 @@ impl Peripheral {
         self.gpio.drive(pin, high);
         Ok(())
     }
-    pub(crate) fn drive_alternate_pin(&mut self, pin: u32, af: u32, high: bool) {
-        self.gpio.alternate(pin, af, high);
+    pub(crate) fn drive_alternate_pin(&mut self, pin: u32, af: u32, level: Option<bool>) {
+        self.gpio.alternate(pin, af, level);
     }
     /// Attach this QSPI controller to a shared architecture's mapped memory.
     pub fn attach_memory(&mut self, memory: &mut memory::SystemMemory) -> Result<(), &'static str> {
@@ -1689,5 +1689,5 @@ pub unsafe extern "C" fn daisy_gpio_alternate(
     af: u32,
     high: u32,
 ) {
-    (*state).drive_alternate_pin(pin, af, high != 0);
+    (*state).drive_alternate_pin(pin, af, Some(high != 0));
 }

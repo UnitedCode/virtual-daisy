@@ -145,20 +145,22 @@ impl Timer {
             _ => false,
         }
     }
-    pub fn output_levels(&self) -> u8 {
+    pub fn output_state(&self) -> (u8, u8) {
         let enable = self.regs[8];
         if enable & 0x1111 == 0 {
-            return 0;
+            return (0, 0);
         }
+        let mut driven = 0;
         let mut levels = 0;
         for channel in 0..4 {
             if enable & (1 << (channel * 4)) == 0 {
                 continue;
             }
+            driven |= 1 << channel;
             let inverted = enable & (1 << (channel * 4 + 1)) != 0;
             levels |= u8::from(self.output_reference(channel) ^ inverted) << channel;
         }
-        levels
+        (driven, levels)
     }
     fn update(&mut self, rollover: bool) {
         if self.regs[0] & 2 != 0 {
@@ -495,24 +497,24 @@ mod tests {
         t.write(0x34, 3).unwrap();
         t.write(0x18, 3 << 4).unwrap();
         t.write(0x20, 1).unwrap();
-        assert_eq!(t.output_levels(), 0);
+        assert_eq!(t.output_state().1, 0);
         assert_eq!(t.next_ns(MHZ), Some(3000));
         t.advance(3000, MHZ);
-        assert_eq!(t.output_levels(), 1);
+        assert_eq!(t.output_state().1, 1);
         t.advance(7000, MHZ);
-        assert_eq!(t.output_levels(), 1);
+        assert_eq!(t.output_state().1, 1);
         assert_eq!(t.read(0x10).unwrap() & 0x1f, 0x1f);
         assert!(!t.irq());
         assert_eq!(t.next_ns(MHZ), Some(3000));
 
         t.advance(20_000, MHZ);
-        assert_eq!(t.output_levels(), 1);
+        assert_eq!(t.output_state().1, 1);
         t.advance(10_000, MHZ);
-        assert_eq!(t.output_levels(), 0);
+        assert_eq!(t.output_state().1, 0);
         t.write(0x20, 3).unwrap(); // Invert the pin, keeping the internal level.
-        assert_eq!(t.output_levels(), 1);
+        assert_eq!(t.output_state().1, 1);
         t.advance(3000, MHZ);
-        assert_eq!(t.output_levels(), 0);
+        assert_eq!(t.output_state().1, 0);
     }
 
     #[test]
@@ -524,14 +526,14 @@ mod tests {
         t.write(0x20, 1).unwrap();
         t.write(0x14, 1).unwrap();
         t.write(0x10, 0).unwrap();
-        assert_eq!(t.output_levels(), 1);
+        assert_eq!(t.output_state().1, 1);
         assert_eq!(t.next_ns(MHZ), Some(3000));
         t.advance(3000, MHZ);
-        assert_eq!(t.output_levels(), 0);
+        assert_eq!(t.output_state().1, 0);
         assert!(!t.irq());
         assert_eq!(t.next_ns(MHZ), Some(7000));
         t.advance(7000, MHZ);
-        assert_eq!(t.output_levels(), 1);
+        assert_eq!(t.output_state().1, 1);
     }
 
     #[test]

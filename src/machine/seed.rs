@@ -81,7 +81,7 @@ pub struct Seed {
     mux: [u32; 16],
     serial: Serial,
     timer: Timer,
-    timer_pins: u8,
+    timer_pins: (u8, u8),
     i2c: [I2c; 2],
     adc: BTreeMap<u32, u32>,
     adc_results: [VecDeque<u32>; 2],
@@ -157,7 +157,7 @@ impl Seed {
             mux: [0; 16],
             serial: Serial::default(),
             timer: Timer::default(),
-            timer_pins: 0,
+            timer_pins: (0, 0),
             i2c: core::array::from_fn(|_| I2c::default()),
             adc: BTreeMap::new(),
             adc_results: Default::default(),
@@ -481,8 +481,9 @@ impl Seed {
             &[(0, 2), (1, 10)],
             &[(0, 3), (1, 11)],
         ];
-        let levels = self.timer.output_levels();
-        let changed = self.timer_pins ^ levels;
+        let (driven, levels) = self.timer.output_state();
+        let (previous_driven, previous_levels) = self.timer_pins;
+        let changed = (previous_driven ^ driven) | (previous_levels ^ levels);
         if changed == 0 {
             return Ok(());
         }
@@ -491,14 +492,15 @@ impl Seed {
             if changed & mask == 0 {
                 continue;
             }
+            let level = (driven & mask != 0).then_some(levels & mask != 0);
             for &(port, pin) in pins {
                 self.update_gpio(port, |gpio| {
-                    gpio.drive_alternate_pin(pin, 1, levels & mask != 0);
+                    gpio.drive_alternate_pin(pin, 1, level);
                     Ok(())
                 })?;
             }
         }
-        self.timer_pins = levels;
+        self.timer_pins = (driven, levels);
         Ok(())
     }
     pub(super) fn take_exti_event(&mut self) -> bool {

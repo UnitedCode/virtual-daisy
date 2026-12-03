@@ -1383,3 +1383,12 @@ every complete period.
 The same ARM guest reads PA0 at three points in an up-count period on each
 side of a 64 MHz to 16 MHz clock change. Native Rust and Renode both report
 `1, 0, 0` at 64 MHz and `0, 1, 1` at 16 MHz.
+
+### Alternate-function pin input (v0.2.84)
+
+In alternate-function mode, GPIO IDR samples the pad. A peripheral can
+drive it high or low, and a released pad follows external drive or its
+pull resistor. The native TIM2 model releases the pin when the channel
+is disabled or the timer resets. The tests cover an external high on
+PA0 while TIM2 drives it low and after TIM2 releases it.
+[STM32H750 reference manual, section 11.3.12](https://www.st.com/resource/en/reference_manual/dm00314099-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=537)
