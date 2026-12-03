@@ -19,6 +19,8 @@ mod instruction_clock_probe;
 mod long_multiply_probe;
 #[path = "../cpu/fixtures/psr_probe.rs"]
 mod psr_probe;
+#[path = "../src/rcc_gates_probe.rs"]
+mod rcc_gates_probe;
 #[path = "../cpu/fixtures/saturation_probe.rs"]
 mod saturation_probe;
 #[path = "../src/tim2_pwm_probe.rs"]
@@ -139,6 +141,33 @@ fn old_reference_unsigned_exchange_flags_fail_the_register_gate() {
         saturation_probe::check(bytes).unwrap_err(),
         "ARM saturation failed at case 31 opcode 0xfaa2f040 register 14 actual 0xa8000000"
     );
+}
+
+#[test]
+#[ignore = "requires rustup target add thumbv7em-none-eabihf"]
+fn rcc_gate_guest_checks_reset_readback_and_alias_access() {
+    let (directory, image) = guest_with_flags("rcc_gates", &[]);
+    let mut machine = Machine::from_elf_at(Board::Rev5, &image, 0x6000).unwrap();
+    machine.run_until(2_000_000, 200_000).unwrap();
+    let data: Vec<_> = (0..rcc_gates_probe::EXPECTED.len())
+        .flat_map(|index| {
+            machine
+                .read32(rcc_gates_probe::ADDRESS + index as u32 * 4)
+                .unwrap()
+                .to_le_bytes()
+        })
+        .collect();
+    rcc_gates_probe::check(&data).unwrap();
+    if let Some(path) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
+        let reference = PathBuf::from(path).join("rcc-gates.rcc-gates.bin");
+        match fs::read(reference) {
+            Ok(reference) => assert_eq!(data, reference),
+            // Earlier reference bundles predate this guest.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("reading RCC gate results: {error}"),
+        }
+    }
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
