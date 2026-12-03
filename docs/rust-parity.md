@@ -10,7 +10,7 @@ cycle-for-cycle equivalence has not been established.**
 ## Current checkpoint
 
 The Rust host boots the production Synthphone ELF on all three board profiles.
-Nineteen ARM tests pass with the saved Renode probe data available. Independent
+Twenty-one ARM tests pass with fresh Renode probe data in CI. Independent
 QEMU fixtures check CPU behavior including
 [interrupt masks and supervisor calls](#interrupt-masks-and-supervisor-calls-v0242).
 
@@ -1115,6 +1115,11 @@ ignores writes while gated and retains its output latch across a gate
 change. See [AHB4ENR](https://www.st.com/resource/en/reference_manual/dm00314099-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=457)
 and [APB4ENR](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743-753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=470).
 
+Version 0.2.90 applies the same reset handling to every AHB and APB enable
+register. The guest checks all nine primary addresses and their C1 aliases.
+At reset they read zero except APB4, which retains the RTC interface enable.
+See [RM0433, tables 66–74](https://www.st.com/resource/en/reference_manual/dm00314099-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=451).
+
 ### I²C master transmit reload (v0.2.52)
 
 A 300-byte I²C1 write reaches the carrier at the original seven-bit address
@@ -1416,6 +1421,16 @@ call in Rust, compared with one in Renode. Renode services its next TIM2
 interrupt after the FFT call returns. The two runtimes expose a difference in
 interrupt order here even though they run the same firmware and calculate the
 same FFT output.
+
+Fresh captures with v0.2.90 reproduce the Rev5 result. Rev4 and Rev7 also
+start and emit nonzero audio with the same ELF and input. Both have 3,724
+Rust frames against 3,725 Renode frames at 80 ms. Their first sample difference
+is frame 973, with 0.002786734 RMS error across shared samples.
+
+In a private control, delaying the second TIM2 interrupt and the transmit
+interrupt moved the first FFT write to the same output slot as Renode.
+The 80 ms error fell to 0.000270043 RMS. The strict comparison still failed.
+The release leaves interrupt delivery under firmware and peripheral control.
 
 ### TIM2 compare toggle (v0.2.83)
 

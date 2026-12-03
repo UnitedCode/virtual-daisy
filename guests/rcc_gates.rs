@@ -32,6 +32,13 @@ pub extern "C" fn probe_main() -> ! {
     for (index, offset) in [0xe0, 0x140, 0xf4, 0x154].into_iter().enumerate() {
         record(index, read(RCC + offset));
     }
+    for (index, offset) in [0xd4, 0xd8, 0xdc, 0xe4, 0xe8, 0xec, 0xf0]
+        .into_iter()
+        .enumerate()
+    {
+        record(12 + index * 2, read(RCC + offset));
+        record(13 + index * 2, read(RCC + offset + 0x60));
+    }
     write(GPIOA_ODR, 1);
     write(RCC + 0x140, 1);
     record(4, read(RCC + 0xe0));

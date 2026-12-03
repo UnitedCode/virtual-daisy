@@ -154,7 +154,7 @@ fn rcc_gate_guest_checks_reset_readback_and_alias_access() {
     let (directory, image) = guest_with_flags("rcc_gates", &[]);
     let mut machine = Machine::from_elf_at(Board::Rev5, &image, 0x6000).unwrap();
     machine.run_until(2_000_000, 200_000).unwrap();
-    let data: Vec<_> = (0..rcc_gates_probe::EXPECTED.len())
+    let data: Vec<_> = (0..rcc_gates_probe::WORDS)
         .flat_map(|index| {
             machine
                 .read32(rcc_gates_probe::ADDRESS + index as u32 * 4)
@@ -166,6 +166,10 @@ fn rcc_gate_guest_checks_reset_readback_and_alias_access() {
     if let Some(path) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
         let reference = PathBuf::from(path).join("rcc-gates.rcc-gates.bin");
         match fs::read(reference) {
+            // The original probe checked only AHB4 and APB4.
+            Ok(reference) if reference.len() == rcc_gates_probe::ORIGINAL_WORDS * 4 => {
+                assert_eq!(data[..reference.len()], reference);
+            }
             Ok(reference) => assert_eq!(data, reference),
             // Earlier reference bundles predate this guest.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

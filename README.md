@@ -64,6 +64,8 @@ The same ARM guests run on Rust and the pinned Renode reference backend.
 They exercise CPU faults, MPU permissions, FPU state, cache views, QSPI/flash
 errors, DMA responses, SAI interrupts and exception frame handling.
 Board tests cover revision straps and stereo codec routing.
+The [production Synthphone audio captures](docs/rust-parity.md#rev5-production-waveform)
+still differ between the two hosts.
 
 This is a functional emulator. CPU pipeline timing, electrical behavior and
 complete converter filter responses have not been matched against physical

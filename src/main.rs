@@ -1075,7 +1075,7 @@ fn run(
             "ARM fixed conversions across 960 register cases: passed\n",
             "ARM half conversions across 6,144 register pairs: passed\n",
             "TIM2 PWM pin levels before and after an HSI clock change: passed\n",
-            "RCC AHB4/APB4 reset values and C1 GPIO clock gating: passed\n",
+            "RCC bus gate reset values and C1 GPIO clock gating: passed\n",
             "ARM SAI FIFO/mute IRQ87 and SDRAM rows/read-ahead/refresh IRQ48: passed\n",
             "CPU faults/FPU, QSPI/FLASH errors, DMA, mapped fetch and exception frames: passed\n",
             "All required negative controls: caught\n",
