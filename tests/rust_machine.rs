@@ -272,6 +272,15 @@ fn tim2_captures_alternate_pin_edges_with_prescale_and_overcapture() {
     );
     m.write32(TIM2 + 0x10, !overcapture).unwrap();
     assert_eq!(m.read32(TIM2 + 0x10).unwrap() & overcapture, 0);
+
+    m.write32(GPIOA + 0xc, 1).unwrap(); // The pull-up takes over when PA0 opens.
+    m.release_pin(0, 0).unwrap();
+    assert_eq!(m.read32(GPIOA + 0x10).unwrap() & 1, 1);
+    assert_eq!(m.read32(TIM2 + 0x10).unwrap() & (1 << 1), 0);
+    m.drive_pin(0, 0, false).unwrap();
+    m.run_until(30_000, 500).unwrap();
+    m.release_pin(0, 0).unwrap();
+    assert_eq!(m.read32(TIM2 + 0x34).unwrap(), 30);
 }
 
 #[test]
