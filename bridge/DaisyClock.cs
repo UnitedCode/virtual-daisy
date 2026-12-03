@@ -84,15 +84,15 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         public void ConnectCpuClock(Action<ulong> sink) {
             lock(sync) {
                 coreClock=sink;
-                RestoreAhb4AndApb4Gates();
+                RestoreBusClockGates();
                 PropagateClocks();
             }
         }
-        private void RestoreAhb4AndApb4Gates() {
+        private void RestoreBusClockGates() {
             // Renode reads these enable bits from the bus registration state.
             // Apply the STM32 reset values after registration and on reset.
-            original.WriteDoubleWord(0xe0,native.ReadDoubleWord(0xe0));
-            original.WriteDoubleWord(0xf4,native.ReadDoubleWord(0xf4));
+            for(long offset=0xd4;offset<=0xf4;offset+=4)
+                original.WriteDoubleWord(offset,native.ReadDoubleWord(offset));
         }
         private void PropagateClocks() {
             ulong core=domain(native.State,0);
@@ -127,7 +127,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             lock(sync) {
                 original.Reset();
                 native.Reset();
-                RestoreAhb4AndApb4Gates();
+                RestoreBusClockGates();
                 PropagateClocks();
             }
         }

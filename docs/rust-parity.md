@@ -1120,6 +1120,11 @@ ignores writes while gated and retains its output latch across a gate
 change. See [AHB4ENR](https://www.st.com/resource/en/reference_manual/dm00314099-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=457)
 and [APB4ENR](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743-753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=470).
 
+Version 0.2.90 applies the same reset handling to every AHB and APB enable
+register. The guest checks all nine primary addresses and their C1 aliases.
+At reset they read zero except APB4, which retains the RTC interface enable.
+See [RM0433, tables 66–74](https://www.st.com/resource/en/reference_manual/dm00314099-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=451).
+
 ### I²C master transmit reload (v0.2.52)
 
 A 300-byte I²C1 write reaches the carrier at the original seven-bit address
