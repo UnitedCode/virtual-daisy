@@ -1,6 +1,11 @@
 #![cfg(feature = "rust-host")]
 //! The same unmodified ARM guests run by the Renode reference harness.
-use std::{fs, path::PathBuf, process::Command};
+use std::{
+    fs,
+    path::PathBuf,
+    process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use virtual_daisy::{
     board::Board,
     machine::{InstructionPacing, Machine},
@@ -166,6 +171,25 @@ fn rcc_gate_guest_checks_reset_readback_and_alias_access() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => panic!("reading RCC gate results: {error}"),
         }
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+#[ignore = "requires rustup target add thumbv7em-none-eabihf"]
+fn tim2_compare_guest_keeps_the_matched_levels_across_rollover() {
+    let (directory, image) = guest_with_flags("tim2_pwm", &["--cfg", "tim2_compare_levels"]);
+    let mut machine = Machine::from_elf_at(Board::Rev5, &image, 0x6000).unwrap();
+    machine.run_until(2_000_000, 200_000).unwrap();
+    // RM0433 TIM2 OCxM. The Renode pulse model provides a negative control.
+    for (index, expected) in [0x3243_4d50, 2, 3, 1, 1, 1, 1].into_iter().enumerate() {
+        assert_eq!(
+            machine
+                .read32(tim2_pwm_probe::ADDRESS + index as u32 * 4)
+                .unwrap(),
+            expected,
+            "TIM2 compare guest word {index}"
+        );
     }
     fs::remove_dir_all(directory).unwrap();
 }
@@ -367,8 +391,11 @@ fn guest(name: &str) -> (PathBuf, Vec<u8>) {
 }
 
 fn guest_with_flags(name: &str, flags: &[&str]) -> (PathBuf, Vec<u8>) {
+    static NEXT_BUILD: AtomicUsize = AtomicUsize::new(0);
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let directory = std::env::temp_dir().join(format!("daisy-{name}-guest-{}", std::process::id()));
+    let build = NEXT_BUILD.fetch_add(1, Ordering::Relaxed);
+    let directory =
+        std::env::temp_dir().join(format!("daisy-{name}-guest-{}-{build}", std::process::id()));
     fs::create_dir_all(&directory).unwrap();
     let source = directory.join(format!("{name}.rs"));
     let content = fs::read_to_string(root.join(format!("guests/{name}.rs"))).unwrap();

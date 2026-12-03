@@ -509,7 +509,7 @@ this run at 200,000,003 ns, three ns beyond the requested boundary.
 | SysTick silicon scope | Selectable core and core/8 clocks, matching revision V. Earlier revision-Y behavior without the /8 divider is not a selectable silicon profile; see [ES0392](https://www.st.com/resource/en/errata_sheet/es0392-stm32h747xibixg-device-errata-stmicroelectronics.pdf), SysTick external-clock erratum. Board codec revisions do not identify the die revision. |
 | Audio | Stereo serial PCM, codec routing/power/mute and validated clocks. Exact rational rate is recorded. Converter analog noise, clipping curves and complete filter coefficients/rounding are not modeled. |
 | Memory | Populated H750 memories, shared cache/fabric, FMC SDRAM, internal flash and external IS25LP064A controller/chip models. Retention, electrical signal integrity and physical contention timing are unverified. |
-| General peripherals | GPIO A–K with EXTI lines 0–15, DMA1 word transfers for SAI and explicit requests, USART1 eight data bits with selectable baud and stop bits, TIM2 edge-aligned counting with update and compare IRQs plus PWM and toggle output, blocking seven-bit I²C1/2 master reads and writes, and finite software ADC1/2 regular sequences. Other modes and peripherals require models. |
+| General peripherals | GPIO A–K with EXTI lines 0–15, DMA1 word transfers for SAI and explicit requests, USART1 eight data bits with selectable baud and stop bits, TIM2 edge-aligned counting with update and compare IRQs, PWM, latched compare levels and toggle output, blocking seven-bit I²C1/2 master reads and writes, and finite software ADC1/2 regular sequences. Other modes and peripherals require models. |
 | Reset | Keyed SYSRESETREQ and modeled RCC controller resets. Reset transient timing, brownout and the boot ROM are not modeled. |
 | Carrier hardware | Supplied by each project through `Carrier`; no implicit screen, keypad, pots, USB or Bluetooth device. |
 | Physical acceptance | No independent real-board trace/audio captures have been compared. Reports retain `hardware_equivalence=UNVERIFIED`. |
@@ -1427,6 +1427,18 @@ every complete period.
 The same ARM guest reads PA0 at three points in an up-count period on each
 side of a 64 MHz to 16 MHz clock change. Native Rust and Renode both report
 `1, 0, 0` at 64 MHz and `0, 1, 1` at 16 MHz.
+
+### TIM2 output compare levels (v0.2.89)
+
+TIM2 can set or clear its output on a compare match. The level holds
+across counter rollover. Frozen mode keeps the level present when
+firmware selects it, and CCER polarity controls the physical AF1 output.
+
+The ARM probe reads PA0 and PA1 before and after their compare matches.
+Rust reports `2, 3, 1` in the first period and `1, 1, 1` after the clock
+change and rollover. The pinned Renode timer pulses the outputs
+and reports `2, 2, 2` in both periods. The Rust test follows
+[RM0433, TIM2 CCMR1 and OC1M](https://www.st.com/resource/en/reference_manual/dm00314099-stm32h742-stm32h743753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=1689).
 
 ### Alternate-function pin input (v0.2.84)
 
