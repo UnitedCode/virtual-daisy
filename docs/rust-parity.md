@@ -1509,6 +1509,13 @@ frames. All 2,279 shared frames match. An alternate stereo stimulus
 matches the complete 80 ms and 200 ms Rev5 captures. Rev4 still differs
 starting at frame 2,763 with that stimulus.
 
+In v0.2.97 the profile publishes CPU progress at the end of a guest RCC
+write before issuing the next flash fetch. With the original Synthphone
+input, frame counts, PCM bits, and the first and last frame service
+timestamps match Renode on all three boards at 80 and 200 ms. The
+50 ms Rev4 capture also matches, with 2,279 frames. With the alternate
+input, Rev4 and Rev7 still diverge at frame 2,763.
+
 ### TIM2 compare toggle (v0.2.83)
 
 In toggle mode, TIM2 reverses the channel output on each compare match. AF1
