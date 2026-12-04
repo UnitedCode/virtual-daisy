@@ -1516,6 +1516,11 @@ timestamps match Renode on all three boards at 80 and 200 ms. The
 50 ms Rev4 capture also matches, with 2,279 frames. With the alternate
 input, Rev4 and Rev7 still diverge at frame 2,763.
 
+In v0.2.98 the Renode profile fires TIM2 at the programmed limit.
+Synthphone sets ARR to 60,000 and uses a 60 MHz prescaled clock, so
+the virtual update interrupt occurs every 1 ms. The previous native
+interval in this profile included one more tick, about 17 ns per interrupt.
+
 ### TIM2 compare toggle (v0.2.83)
 
 In toggle mode, TIM2 reverses the channel output on each compare match. AF1

@@ -283,7 +283,7 @@ impl Seed {
         }
         self.exti = Exti::default();
         self.memory.reset_registers();
-        self.timer = Timer::default();
+        self.timer.reset();
         self.sync_timer_pins()?;
         self.i2c = core::array::from_fn(|_| I2c::default());
         self.adc.clear();
@@ -379,7 +379,7 @@ impl Seed {
         }
         if offset == 0x90 {
             if value & 1 != 0 {
-                self.timer = Timer::default();
+                self.timer.reset();
             }
             for (bus, i2c) in self.i2c.iter_mut().enumerate() {
                 if value & (1 << (21 + bus)) != 0 {
@@ -1092,6 +1092,7 @@ impl Seed {
         self.stall(ns)
     }
     pub(super) fn set_reference_timing(&mut self, enabled: bool) {
+        self.timer.set_reference_timing(enabled);
         if !enabled {
             if let Some((_, rate)) = self.pending_core_rate.take() {
                 self.apply_core_rate(rate);
