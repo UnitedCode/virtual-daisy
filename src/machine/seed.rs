@@ -15,6 +15,7 @@ use std::{
 use zmu_cortex_m::{bus::Bus, core::fault::Fault};
 
 const RENODE_DMA_POLL_NS: u64 = 1_000;
+const RENODE_CPU_QUANTUM_NS: u64 = 1_000;
 
 // TIM2_CH1–4 alternate-function 1 routes on the reference platform.
 const TIM2_ROUTES: [&[(usize, usize)]; 4] = [
@@ -127,6 +128,7 @@ pub struct Seed {
     disables: [Option<u32>; 8],
     pending_dma: u32,
     last_reported_cpu_time: Option<u64>,
+    pending_core_rate: Option<(u64, Rate)>,
     dma_service: DmaService,
     last_dma_poll: u64,
 }
@@ -210,6 +212,7 @@ impl Seed {
             disables: [None; 8],
             pending_dma: 0,
             last_reported_cpu_time: None,
+            pending_core_rate: None,
             dma_service: DmaService::Bus,
             last_dma_poll: 0,
         };
@@ -300,6 +303,7 @@ impl Seed {
         self.waiting = false;
         self.wait_ns = 0;
         self.reset_requested = false;
+        self.pending_core_rate = None;
         if let Some(time) = &mut self.last_reported_cpu_time {
             *time = self.now;
         }
@@ -388,10 +392,25 @@ impl Seed {
         if self.functional && cycles == self.cycles {
             return Ok(());
         }
-        let delta = cycles
+        let mut delta = cycles
             .checked_sub(self.cycles)
             .ok_or("CPU clock moved backwards")?;
         self.cycles = cycles;
+        if let Some((deadline, rate)) = self.pending_core_rate {
+            let remaining_ns = deadline.saturating_sub(self.now);
+            let phase = u128::from(remaining_ns) * u128::from(self.rate.numerator);
+            let period = u128::from(self.rate.denominator) * 1_000_000_000;
+            let old_cycles = phase.saturating_sub(self.fraction).div_ceil(period) as u64;
+            if old_cycles <= delta {
+                self.advance_core_time(old_cycles)?;
+                delta -= old_cycles;
+                self.pending_core_rate = None;
+                self.apply_core_rate(rate);
+            }
+        }
+        self.advance_core_time(delta)
+    }
+    fn advance_core_time(&mut self, delta: u64) -> Result<(), Error> {
         self.fraction += u128::from(delta) * u128::from(self.rate.denominator) * 1_000_000_000;
         let ns = self.fraction / u128::from(self.rate.numerator);
         self.fraction %= u128::from(self.rate.numerator);
@@ -417,8 +436,8 @@ impl Seed {
             // resumes a memory transaction after yielding for the bus.
             if self.waiting {
                 *reported = end;
-            } else if end / RENODE_DMA_POLL_NS != self.now / RENODE_DMA_POLL_NS {
-                *reported = end - end % RENODE_DMA_POLL_NS;
+            } else if end / RENODE_CPU_QUANTUM_NS != self.now / RENODE_CPU_QUANTUM_NS {
+                *reported = end - end % RENODE_CPU_QUANTUM_NS;
             }
         }
         let ns = end - self.now;
@@ -506,6 +525,9 @@ impl Seed {
         }
         if let Some(t) = self.timer.next_ns(self.timer_rate()?) {
             ns = ns.min(t);
+        }
+        if let Some((deadline, _)) = self.pending_core_rate {
+            ns = ns.min(deadline.saturating_sub(self.now).max(1));
         }
         // The SAI deadline is read without mutating FIFO state.
         if let Some(next) = self.next_audio {
@@ -887,14 +909,7 @@ impl Seed {
                     .clocks()
                     .core_rate()?
                     .ok_or("core clock stopped")?;
-                if rate != self.rate {
-                    self.fraction = crate::cpu_progress::rescale_phase(
-                        self.fraction,
-                        self.rate.numerator,
-                        rate.numerator,
-                    );
-                    self.rate = rate;
-                }
+                self.set_core_rate(rate);
                 self.sync_memory()?;
                 self.sync_timer_pins()?;
             }
@@ -1024,7 +1039,28 @@ impl Seed {
         Fault::Preciserr
     }
     pub(super) fn set_reference_cpu_timing(&mut self, enabled: bool) {
+        if !enabled {
+            if let Some((_, rate)) = self.pending_core_rate.take() {
+                self.apply_core_rate(rate);
+            }
+        }
         self.last_reported_cpu_time = enabled.then_some(self.now);
+    }
+    fn set_core_rate(&mut self, rate: Rate) {
+        if rate == self.rate {
+            self.pending_core_rate = None;
+        } else if self.last_reported_cpu_time.is_some() {
+            // Renode keeps the old MIPS value for its current CPU interval.
+            let next = RENODE_CPU_QUANTUM_NS - self.now % RENODE_CPU_QUANTUM_NS;
+            self.pending_core_rate = Some((self.now.saturating_add(next), rate));
+        } else {
+            self.apply_core_rate(rate);
+        }
+    }
+    fn apply_core_rate(&mut self, rate: Rate) {
+        self.fraction =
+            crate::cpu_progress::rescale_phase(self.fraction, self.rate.numerator, rate.numerator);
+        self.rate = rate;
     }
     pub(super) fn reference_bus_wait(&self) -> Option<(u64, bool)> {
         if !self.waiting || self.last_reported_cpu_time.is_none() {
@@ -1988,6 +2024,22 @@ mod fetch_word_tests {
 #[cfg(test)]
 mod clock_deadline_tests {
     use super::*;
+    #[test]
+    fn reference_core_clock_switch_waits_for_the_next_quantum() {
+        let mut seed = Seed::new(Board::Rev5).unwrap();
+        seed.set_reference_cpu_timing(true);
+        seed.synchronize(32).unwrap();
+        assert_eq!(seed.now, 500);
+        seed.host_write(0x58024400, 4, 1 | (2 << 3)).unwrap(); // HSI / 4.
+        assert_eq!(seed.rate, Rate::new(64_000_000, 1));
+        seed.synchronize(63).unwrap();
+        assert_eq!(seed.now, 984);
+        assert_eq!(seed.rate, Rate::new(64_000_000, 1));
+        seed.synchronize(65).unwrap();
+        assert_eq!(seed.now, 1062);
+        assert_eq!(seed.rate, Rate::new(16_000_000, 1));
+    }
+
     #[test]
     fn dma_poll_is_serviced_between_core_clock_edges() {
         let mut seed = Seed::new(Board::Rev5).unwrap();
