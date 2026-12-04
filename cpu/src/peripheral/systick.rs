@@ -59,11 +59,23 @@ const SYST_CSR_COUNTFLAG: u32 = 1 << 16;
 
 impl SysTick for Processor {
     fn syst_write_rvr(&mut self, value: u32) {
+        let previous = self.syst_rvr;
         self.syst_rvr = value & 0x00ff_ffff;
+        if previous == 0
+            && self.syst_cvr == 0
+            && self.syst_csr & SYST_CSR_ENABLE != 0
+            && self.systick_reloads_at_limit()
+        {
+            self.syst_cvr = self.syst_rvr;
+        }
     }
 
     fn syst_write_cvr(&mut self, _value: u32) {
-        self.syst_cvr = 0;
+        self.syst_cvr = if self.systick_reloads_at_limit() {
+            self.syst_rvr
+        } else {
+            0
+        };
         self.syst_fraction = 0;
 
         // writing to CVR always clears countflag
@@ -109,24 +121,26 @@ impl SysTick for Processor {
         if cycles == 0 || (reload == 0 && self.syst_cvr == 0) {
             return;
         }
+        let reload_at_limit = self.systick_reloads_at_limit();
+        let period = reload + u32::from(!reload_at_limit);
         let distance = if self.syst_cvr != 0 {
             self.syst_cvr
         } else {
-            reload + 1
+            period
         };
         if cycles < distance {
             self.syst_cvr = if self.syst_cvr != 0 {
                 self.syst_cvr - cycles
             } else {
-                reload + 1 - cycles
+                period - cycles
             };
             return;
         }
-        let remainder = (cycles - distance) % (reload + 1);
-        self.syst_cvr = if remainder == 0 {
+        let remainder = (cycles - distance).checked_rem(period).unwrap_or(0);
+        self.syst_cvr = if remainder == 0 && !reload_at_limit {
             0
         } else {
-            reload + 1 - remainder
+            period - remainder
         };
         self.syst_csr |= SYST_CSR_COUNTFLAG;
         if self.syst_csr & SYST_CSR_TICKINT != 0 {
@@ -136,6 +150,12 @@ impl SysTick for Processor {
 }
 
 impl Processor {
+    fn systick_reloads_at_limit(&self) -> bool {
+        self.device
+            .as_ref()
+            .is_some_and(|bus| bus.systick_reloads_at_limit())
+    }
+
     fn systick_divider(&self) -> u32 {
         if self.syst_csr & 4 != 0 {
             1
@@ -151,7 +171,7 @@ impl Processor {
             return None;
         }
         let ticks = if self.syst_cvr == 0 {
-            self.syst_rvr + 1
+            self.syst_rvr + u32::from(!self.systick_reloads_at_limit())
         } else {
             self.syst_cvr
         };

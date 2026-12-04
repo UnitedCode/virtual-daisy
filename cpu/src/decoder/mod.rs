@@ -348,15 +348,20 @@ pub trait Decoder {
 
 impl Decoder for Processor {
     fn decode(&self, code: ThumbCode) -> Instruction {
-        match code {
-            ThumbCode::Thumb32 { opcode } => decode_32(opcode),
-            ThumbCode::Thumb16 { opcode } => decode_16(opcode),
-            ThumbCode::Undefined => Instruction::UDF {
-                imm32: 0,
-                opcode: code,
-                thumb32: false,
-            },
-        }
+        decode_thumb(code)
+    }
+}
+
+/// Decode a Thumb instruction without executing it.
+pub fn decode_thumb(code: ThumbCode) -> Instruction {
+    match code {
+        ThumbCode::Thumb32 { opcode } => decode_32(opcode),
+        ThumbCode::Thumb16 { opcode } => decode_16(opcode),
+        ThumbCode::Undefined => Instruction::UDF {
+            imm32: 0,
+            opcode: code,
+            thumb32: false,
+        },
     }
 }
 

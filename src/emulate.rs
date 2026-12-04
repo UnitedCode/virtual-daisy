@@ -218,14 +218,15 @@ pub fn run(args: &[OsString]) -> Result<()> {
     };
     let directory = capture_directory(&out)?;
     let rtt_path = directory.join("firmware.rtt");
-    let mut rtt = if capture_rtt {
-        Some(
-            Rtt::open(&image, &rtt_path)?
-                .ok_or("RTT capture requires the firmware ELF's _SEGGER_RTT symbol")?,
-        )
+    let mut rtt = if capture_rtt || (timing == TimingProfile::Renode && !demo) {
+        Rtt::open(&image, &rtt_path)?
     } else {
         None
     };
+    if capture_rtt && rtt.is_none() {
+        return Err("RTT capture requires the firmware ELF's _SEGGER_RTT symbol".into());
+    }
+    let capture_rtt = rtt.is_some();
     let mut audio = Vec::new();
     let mut serial = Vec::new();
     let mut failure = None;

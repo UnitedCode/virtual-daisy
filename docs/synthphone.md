@@ -16,6 +16,38 @@ the carrier's OLED address and records its writes in `i2c.csv`. The startup
 check saves `firmware.rtt` and returns a failing exit status if the message
 is missing. Add `--input recording.wav --resample-input` for microphone replay.
 
+### Compare audio with Renode
+
+Build the same ARM ELF for both runs. Use the same board profile and stereo
+WAV. This example compares 80 ms of serial audio on Rev5.
+
+```sh
+cargo run --release --locked --example stereo_timing_input -- timing-input.wav
+
+cargo run --release --locked -- emulate \
+  --timing renode --board rev5 --elf /path/to/app --duration-ms 80 \
+  --input timing-input.wav --resample-input --i2c-sink 1:0x3c \
+  --out results/rust
+
+VIRTUAL_DAISY_AUDIO_STEPS=8 cargo run --release --locked -- capture \
+  /path/to/renode-runtime results/renode --board rev5 --elf /path/to/app \
+  timing-input.wav
+```
+
+Use the run directory printed by `emulate` for `RUST_RUN`. Renode records
+10 ms per step. Set the duration to 200 and the step count to 20 for the
+longer check.
+
+```sh
+cargo run --release --locked --example compare_audio -- \
+  "$RUST_RUN/audio.wav" results/renode/capture.wav --require-frame-span \
+  "$RUST_RUN/audio.timing.txt" results/renode/capture.wav.timing.txt
+```
+
+This checks every PCM sample and the first and last frame service times.
+See [the reference setup](rust-parity.md#test-your-setup) to install the
+pinned Renode runtime.
+
 ### Replay MIDI settings
 
 ```sh

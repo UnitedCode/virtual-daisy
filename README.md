@@ -65,9 +65,9 @@ They exercise CPU faults, MPU permissions, FPU state, cache views, QSPI/flash
 errors, DMA responses, SAI interrupts and exception frame handling.
 Board tests cover revision straps and stereo codec routing.
 
-With `--timing renode`, the original Synthphone input matches frame counts,
+With `--timing renode`, both Synthphone test inputs match Renode frame counts,
 PCM bits, and first and last frame service timestamps on Rev4, Rev5, and Rev7
-at 80 and 200 ms. A second input still differs on Rev4 and Rev7.
+at 80 and 200 ms.
 See the [Synthphone capture results](docs/rust-parity.md#renode-timing-profile).
 
 This is a functional emulator. CPU pipeline timing, electrical behavior and
