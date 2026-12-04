@@ -1411,13 +1411,13 @@ Two ring-buffer handoffs explain where the first differences arise.
   serial sequence, but the interrupt reads a different frame from DMA.
   Substituting just that input word in a private control made all 2,890
   traced writes agree and cut the 80 ms RMS error to 0.004479102.
-- **Output.** The first FFT call receives the same 1,024 floats and produces
-  the same 1,024 floats in both hosts. In Rust the TX interrupt clears six
-  output ring slots before the FFT begins writing the block. In Renode
-  the FFT begins writing before that TX interrupt. The block begins six
-  slots later in Rust.
+- **Output.** The third FFT call, around 31 ms, receives the same 1,024
+  floats and produces the same 1,024 floats in the original comparison.
+  In Rust the TX interrupt clears six output-ring slots before the FFT
+  begins writing the block. In Renode the FFT begins writing before that
+  TX interrupt. The block begins six slots later in Rust.
 
-From entry into the first FFT handler to its interrupt-mask write, Rust takes
+From entry into that FFT handler to its interrupt-mask write, Rust takes
 77.500 µs longer. Its retired-instruction counter advances 34,039 more times
 and it records 6.510 µs more bus wait. Over the DSP call alone, both hosts
 retire exactly 813,819 instructions with interrupts masked and produce
@@ -1439,7 +1439,7 @@ Rust frames against 3,725 Renode frames at 80 ms. Their first sample difference
 is frame 973, with 0.002786734 RMS error across shared samples.
 
 In a private control, delaying the second TIM2 interrupt and the transmit
-interrupt moved the first FFT write to the same output slot as Renode.
+interrupt moved the third FFT's first write to the same output slot as Renode.
 The 80 ms error fell to 0.000270043 RMS. The strict comparison still failed.
 The release leaves interrupt delivery under firmware and peripheral control.
 
