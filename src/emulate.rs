@@ -9,13 +9,13 @@ use std::{
 };
 use virtual_daisy::{
     board::Board,
-    machine::{DmaService, I2cRecorder, InstructionPacing, Machine},
+    machine::{DmaService, I2cRecorder, InstructionPacing, Machine, TimingProfile},
 };
 
 const DEFAULT_STEPS_PER_MS: u64 = 600_000;
 
 fn help() -> &'static str {
-    "Usage: virtual-daisy demo --board rev5 --out results/demo\n       virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n         [--duration-ms 1000] [--max-steps N] [--input audio.wav] [--resample-input] [--qspi flash.vdnor]\n         [--instruction-pacing modeled|one-cycle] [--dma-service bus|renode] [--i2c-sink 1:0x3c]\n         [--rtt] [--expect-rtt TEXT] [--serial-in actions.csv] [--serial-in-timing wire|immediate]\n\nRust only. No Renode or .NET installation is needed. Captures get a new subdirectory; earlier runs are preserved."
+    "Usage: virtual-daisy demo --board rev5 --out results/demo\n       virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n         [--duration-ms 1000] [--max-steps N] [--input audio.wav] [--resample-input] [--qspi flash.vdnor]\n         [--timing native|renode] [--instruction-pacing modeled|one-cycle] [--dma-service bus|renode]\n         [--i2c-sink 1:0x3c] [--rtt] [--expect-rtt TEXT] [--serial-in actions.csv] [--serial-in-timing wire|immediate]\n\nRust only. No Renode or .NET installation is needed. Captures get a new subdirectory; earlier runs are preserved."
 }
 pub(super) fn parse_pacing(value: &OsStr) -> Result<InstructionPacing> {
     match value.to_str() {
@@ -57,8 +57,9 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut recorder = None;
     let mut capture_rtt = false;
     let mut expected_rtt = None;
-    let mut pacing = InstructionPacing::default();
-    let mut dma_service = DmaService::default();
+    let mut timing = TimingProfile::default();
+    let mut pacing = None;
+    let mut dma_service = None;
     let mut i = 1;
     while i < args.len() {
         let option = args[i].to_str().ok_or("option must be UTF-8")?;
@@ -117,13 +118,20 @@ pub fn run(args: &[OsString]) -> Result<()> {
                     u8::from_str_radix(address.trim_start_matches("0x"), 16)?,
                 )?);
             }
-            "--instruction-pacing" => pacing = parse_pacing(value)?,
+            "--timing" => {
+                timing = match value.to_str() {
+                    Some("native") => TimingProfile::Native,
+                    Some("renode") => TimingProfile::Renode,
+                    _ => return Err("timing profile must be native or renode".into()),
+                };
+            }
+            "--instruction-pacing" => pacing = Some(parse_pacing(value)?),
             "--dma-service" => {
-                dma_service = match value.to_str() {
+                dma_service = Some(match value.to_str() {
                     Some("bus") => DmaService::Bus,
                     Some("renode") => DmaService::Renode,
                     _ => return Err("DMA service must be bus or renode".into()),
-                };
+                });
             }
             "--duration-ms" => {
                 duration = value
@@ -181,6 +189,9 @@ pub fn run(args: &[OsString]) -> Result<()> {
     } else {
         Machine::from_elf(board, &image)?
     };
+    machine.set_timing_profile(timing)?;
+    let pacing = pacing.unwrap_or(timing.instruction_pacing());
+    let dma_service = dma_service.unwrap_or(timing.dma_service());
     machine.set_instruction_pacing(pacing)?;
     machine.set_dma_service(dma_service)?;
     if let Some(ref recorder) = recorder {
@@ -312,7 +323,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
         "wire"
     };
     let report = format!(
-        "sdk_version={}\nstatus={}\naudio_boundary=serial\ninstruction_pacing={pacing}\ndma_service={dma_service}\nstep_budget={steps}\nrtt_capture={capture_rtt}\nrtt_expectation={expected_rtt:?}\ni2c_writes={writes}\nserial_in_bytes={sent}\nserial_in_timing={serial_timing}\ninput_mode={}\ninput_source_hz={}\nsystem_resets={}\nqueued_input_frames={}\naudio_frames_generated={}\nsai_underruns={}\nsai_overruns={}\nmixed_sample_rates={}\n{report}error={}\n",
+        "sdk_version={}\nstatus={}\naudio_boundary=serial\ntiming={timing}\ninstruction_pacing={pacing}\ndma_service={dma_service}\nstep_budget={steps}\nrtt_capture={capture_rtt}\nrtt_expectation={expected_rtt:?}\ni2c_writes={writes}\nserial_in_bytes={sent}\nserial_in_timing={serial_timing}\ninput_mode={}\ninput_source_hz={}\nsystem_resets={}\nqueued_input_frames={}\naudio_frames_generated={}\nsai_underruns={}\nsai_overruns={}\nmixed_sample_rates={}\n{report}error={}\n",
         env!("CARGO_PKG_VERSION"),
         if failure.is_none() {
             "completed"

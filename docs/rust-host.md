@@ -243,6 +243,24 @@ policy in `report.txt`.
 Pair captures with the same ELF, board and input to measure the timing
 contribution to a discrepancy. See the [production example](rust-parity.md#instruction-pacing-control-v0250).
 
+### Compare against Renode
+
+Add `--timing renode` to an `emulate` command.
+
+```sh
+virtual-daisy emulate --board rev5 --elf firmware.elf --out results/rust \
+  --input input.wav --resample-input --duration-ms 80 --timing renode
+```
+
+The profile uses one cycle per instruction, Renode's CPU bus-wait
+schedule and a 1 µs DMA poll. Each setting is recorded in `report.txt`.
+`--instruction-pacing` and `--dma-service` override the profile's defaults
+when supplied. SDK runners can call
+`machine.set_timing_profile(TimingProfile::Renode)?` before starting the guest.
+
+See the [Renode capture commands](reference-runner.md#compare-stereo-loopback)
+and the [Synthphone results](rust-parity.md#renode-timing-profile).
+
 ### Compare DMA service timing
 
 For comparisons with Renode, add `--dma-service renode` to poll DMA bus
