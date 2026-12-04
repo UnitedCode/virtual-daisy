@@ -1,5 +1,5 @@
 //! Compare serial PCM captures without hiding different startup frame counts.
-use std::{error::Error, path::Path};
+use std::{error::Error, fs, path::Path};
 fn read(path: &Path) -> Result<(hound::WavSpec, Vec<f32>), Box<dyn Error>> {
     let wav = hound::WavReader::open(path)?;
     let spec = wav.spec();
@@ -15,18 +15,53 @@ fn read(path: &Path) -> Result<(hound::WavSpec, Vec<f32>), Box<dyn Error>> {
     }
     Ok((spec, samples))
 }
+
+fn frame_span(report: &str) -> Result<[u64; 2], Box<dyn Error>> {
+    let timestamp = |key: &str| -> Result<u64, Box<dyn Error>> {
+        let mut values = report.lines().filter_map(|line| line.strip_prefix(key));
+        let value = values.next().ok_or_else(|| format!("Missing {key}"))?;
+        if values.next().is_some() {
+            return Err(format!("Repeated {key}").into());
+        }
+        value
+            .parse()
+            .map_err(|_| format!("Invalid nanosecond timestamp for {key}").into())
+    };
+    let first = timestamp("first_frame_service_ns=")?;
+    let last = timestamp("last_frame_service_ns=")?;
+    if first > last {
+        return Err("First frame service follows last frame service".into());
+    }
+    Ok([first, last])
+}
+
+fn read_frame_span(path: &Path) -> Result<[u64; 2], Box<dyn Error>> {
+    let read_error = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    let report = fs::read_to_string(path).map_err(|error| read_error(&error))?;
+    frame_span(&report).map_err(|error| read_error(&error).into())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
-    let identical_capture = args.last().is_some_and(|arg| arg == "--require-identical");
+    let timing_paths = match args.as_slice() {
+        [_, _, flag, left, right] if flag == "--require-frame-span" => {
+            let paths = [left.clone(), right.clone()];
+            args.truncate(2);
+            Some(paths)
+        }
+        _ => None,
+    };
+    let identical_flag = args.last().is_some_and(|arg| arg == "--require-identical");
+    let identical_capture = identical_flag || timing_paths.is_some();
     let exact = identical_capture
         || args
             .last()
             .is_some_and(|arg| arg == "--require-exact-overlap");
-    if exact {
+    if exact && timing_paths.is_none() {
         args.pop();
     }
     if !(2..=3).contains(&args.len()) || (exact && args.len() != 2) {
-        return Err("Usage: cargo run --release --example compare_audio -- LEFT.wav RIGHT.wav [SKIP_FRAMES | --require-exact-overlap | --require-identical]".into());
+        return Err("Usage: cargo run --release --example compare_audio -- LEFT.wav RIGHT.wav [SKIP_FRAMES | --require-exact-overlap | --require-identical | --require-frame-span LEFT.timing.txt RIGHT.timing.txt]".into());
     }
     let skip: usize = args
         .get(2)
@@ -100,6 +135,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         println!("diagnostic_window_frames={window}\nbest_right_offset_frames={}\noffset_channel0_rms_error={:.9}\noffset_scope=constant_delay_diagnostic_only", best.1, best.0.sqrt());
     }
+    let timing_differs = if let Some(paths) = timing_paths {
+        let [left_first, left_last] = read_frame_span(Path::new(&paths[0]))?;
+        let [right_first, right_last] = read_frame_span(Path::new(&paths[1]))?;
+        let first_delta = i128::from(left_first) - i128::from(right_first);
+        let last_delta = i128::from(left_last) - i128::from(right_last);
+        println!(
+            "left_first_frame_service_ns={left_first}\nright_first_frame_service_ns={right_first}\nleft_last_frame_service_ns={left_last}\nright_last_frame_service_ns={right_last}\nfirst_frame_service_delta_ns={first_delta}\nlast_frame_service_delta_ns={last_delta}",
+        );
+        [first_delta, last_delta] != [0, 0]
+    } else {
+        false
+    };
     if identical_capture && left.len() != right.len() {
         return Err(format!(
             "Frame counts differ: left has {}, right has {}",
@@ -116,5 +163,34 @@ fn main() -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
+    if timing_differs {
+        return Err("First or last frame service timestamps differ".into());
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame_span;
+
+    #[test]
+    fn parses_frame_service_span() {
+        assert_eq!(
+            frame_span("first_frame_service_ns=2706000\r\nlast_frame_service_ns=79988000\r\n")
+                .unwrap(),
+            [2_706_000, 79_988_000],
+        );
+    }
+
+    #[test]
+    fn rejects_missing_or_invalid_timestamps() {
+        for report in [
+            "last_frame_service_ns=1",
+            "first_frame_service_ns=none\nlast_frame_service_ns=none",
+            "first_frame_service_ns=2\nlast_frame_service_ns=1",
+            "first_frame_service_ns=1\nfirst_frame_service_ns=1\nlast_frame_service_ns=2",
+        ] {
+            assert!(frame_span(report).is_err(), "{report}");
+        }
+    }
 }

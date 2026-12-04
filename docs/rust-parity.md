@@ -598,6 +598,18 @@ Add `--require-exact-overlap` after the paths to make the command fail if any
 overlapping channel sample differs at its original frame index. Recorded lengths
 can differ. Run without the flag to inspect differences without a failed exit.
 
+Use `--require-identical` to require equal frame counts and PCM bits. To also
+check the first and last frame service timestamps, keep the timing reports and run:
+
+```sh
+cargo run --release --locked --example compare_audio -- \
+  rust/audio.wav renode/capture.wav --require-frame-span \
+  rust/audio.timing.txt renode/capture.wav.timing.txt
+```
+
+The command prints the two timestamp differences as Rust minus Renode in
+nanoseconds. The reports record the first and last frame services only.
+
 The reference directory must come from this guest revision and compiler build:
 exact instruction addresses are intentionally compared. Keep its copied ELF,
 hashes, `.host.log`, result binaries and model reports together.
@@ -1492,8 +1504,10 @@ three boards at 80 ms and 200 ms. The captures contain 3,241 and 9,023
 stereo frames on Rev5, and 3,725 and 9,508 on Rev4 and Rev7.
 
 The first SAI frame remains 1 µs early on Rev5 and 2 µs early on Rev4
-and Rev7. An alternate stereo stimulus matches the complete 80 ms Rev5
-capture. Rev4 still differs starting at frame 2,763 with that stimulus.
+and Rev7. At 50 ms, Rev4 captures 2,280 Rust frames and 2,279 Renode
+frames. All 2,279 shared frames match. An alternate stereo stimulus
+matches the complete 80 ms and 200 ms Rev5 captures. Rev4 still differs
+starting at frame 2,763 with that stimulus.
 
 ### TIM2 compare toggle (v0.2.83)
 
