@@ -94,6 +94,25 @@ impl fmt::Display for InstructionPacing {
     }
 }
 
+/// DMA bus-service policy for the timed Rust host.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DmaService {
+    /// Service each bus leg when its modeled transfer becomes ready.
+    #[default]
+    Bus,
+    /// Poll transfer progress on Renode's one-microsecond clock.
+    Renode,
+}
+
+impl fmt::Display for DmaService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Bus => "bus",
+            Self::Renode => "renode",
+        })
+    }
+}
+
 /// A CPU and Seed board with no instrument-specific assumptions.
 pub struct Machine {
     cpu: Processor,
@@ -231,6 +250,10 @@ impl Machine {
             .set_one_cycle_instruction_pacing(pacing == InstructionPacing::OneCycle);
         self.instruction_pacing = pacing;
         Ok(())
+    }
+    /// Select DMA service timing. Guest resets retain the setting.
+    pub fn set_dma_service(&mut self, service: DmaService) -> Result<(), Error> {
+        self.seed.borrow_mut().set_dma_service(service)
     }
     fn service(&mut self) -> Result<(), Error> {
         let mut seed = self.seed.borrow_mut();

@@ -4,7 +4,7 @@ use super::{
     serial::Serial,
     timer::Timer,
     wire::{I2c, Transfer},
-    AudioCaptureStats, Error,
+    AudioCaptureStats, DmaService, Error,
 };
 use crate::{board::Board, clock::Rate, memory::SystemMemory, Peripheral};
 use std::{
@@ -13,6 +13,8 @@ use std::{
     rc::Rc,
 };
 use zmu_cortex_m::{bus::Bus, core::fault::Fault};
+
+const RENODE_DMA_POLL_NS: u64 = 1_000;
 
 // TIM2_CH1–4 alternate-function 1 routes on the reference platform.
 const TIM2_ROUTES: [&[(usize, usize)]; 4] = [
@@ -124,6 +126,8 @@ pub struct Seed {
     beats: [Option<Beat>; 8],
     disables: [Option<u32>; 8],
     pending_dma: u32,
+    dma_service: DmaService,
+    last_dma_poll: u64,
 }
 impl Seed {
     /// Construct a Rev4, Rev5, or Rev7 board with its physical codec and straps.
@@ -204,6 +208,8 @@ impl Seed {
             beats: [None; 8],
             disables: [None; 8],
             pending_dma: 0,
+            dma_service: DmaService::Bus,
+            last_dma_poll: 0,
         };
         seed.sync_memory()?;
         Ok(seed)
@@ -454,6 +460,9 @@ impl Seed {
         ns = ns.min(100_000);
         if self.beats.iter().any(Option::is_some) {
             ns = ns.min(1000);
+            if self.dma_service == DmaService::Renode {
+                ns = ns.min(RENODE_DMA_POLL_NS - self.now % RENODE_DMA_POLL_NS);
+            }
         }
         for event in [
             self.serial.next(),
@@ -1140,14 +1149,31 @@ impl Seed {
         self.pending_dma |= 1 << stream;
         self.pump_dma()
     }
+    pub(super) fn set_dma_service(&mut self, service: DmaService) -> Result<(), Error> {
+        if self.functional && service == DmaService::Renode {
+            return Err(Error::new("Renode DMA service requires the timed runtime"));
+        }
+        self.dma_service = service;
+        self.last_dma_poll = self.now / RENODE_DMA_POLL_NS;
+        Ok(())
+    }
     fn pump_dma(&mut self) -> Result<(), &'static str> {
         if self.functional {
             return Ok(());
         }
+        let service_bus = match self.dma_service {
+            DmaService::Bus => true,
+            DmaService::Renode => {
+                let poll = self.now / RENODE_DMA_POLL_NS;
+                poll != std::mem::replace(&mut self.last_dma_poll, poll)
+            }
+        };
+        // Requests latch as soon as the peripheral asserts them. Only the
+        // bus legs and the transfer-complete interrupt wait for a poll.
         for _ in 0..64 {
             let mut progressed = false;
             for stream in 0..8 {
-                if let Some(mut beat) = self.beats[stream] {
+                if let Some(mut beat) = self.beats[stream].filter(|_| service_bus) {
                     let write = beat.word.is_some();
                     let address = if write { beat.destination } else { beat.source };
                     if let Some(ticket) = beat.ticket {

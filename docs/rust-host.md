@@ -243,6 +243,17 @@ policy in `report.txt`.
 Pair captures with the same ELF, board and input to measure the timing
 contribution to a discrepancy. See the [production example](rust-parity.md#instruction-pacing-control-v0250).
 
+### Compare DMA service timing
+
+For comparisons with Renode, add `--dma-service renode` to poll DMA bus
+transfers every 1 µs. By default, `--dma-service bus` services each leg as
+soon as the modeled bus makes it ready. The CLI records the policy in
+`report.txt`. In an SDK runner, use
+`machine.set_dma_service(DmaService::Renode)?`.
+
+The [Rev5 production comparison](rust-parity.md#rev5-production-waveform)
+shows the effect on the waveform. The two hosts still differ at frame 971.
+
 ## Functional browser execution
 
 `Machine::from_elf_functional(board, elf)` is an explicit fast mode for immutable
