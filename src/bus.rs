@@ -13,6 +13,7 @@ struct Transaction {
     service: u64,
     finish: u64,
     flash: Option<(u32, u64)>,
+    flash_issue: Option<u64>,
     sdram: Option<(u32, usize)>,
 }
 /// Event-driven target service and backpressure. 1..7 are AXI targets;
@@ -32,6 +33,7 @@ pub struct Fabric {
     flash_buffer: Option<u32>,
     pub flash_buffer_hits: u64,
     pub flash_buffer_misses: u64,
+    last_flash_completion: u64,
     sdram: Option<Sdram>,
 }
 impl Fabric {
@@ -77,6 +79,7 @@ impl Fabric {
             service,
             finish: 0,
             flash: None,
+            flash_issue: None,
             sdram: None,
         });
         Ok(Some(self.next))
@@ -90,12 +93,35 @@ impl Fabric {
         cold: u64,
         hit: u64,
     ) -> Result<Option<u64>, &'static str> {
+        self.submit_flash_with_issue(ini, address, cold, hit, None)
+    }
+    pub(crate) fn submit_flash_with_issue(
+        &mut self,
+        ini: usize,
+        address: u32,
+        cold: u64,
+        hit: u64,
+        reported_time: Option<u64>,
+    ) -> Result<Option<u64>, &'static str> {
         if !crate::memory::SystemMemory::is_flash(address, 1) || hit == 0 {
             return Err("invalid flash-buffer transaction");
         }
         let id = self.submit(ini, 3, false, cold)?;
         if id.is_some() {
-            self.waiting.back_mut().unwrap().flash = Some((address & !31, hit));
+            // A reference fetch can begin at the last reported CPU time.
+            // Credit idle flash service only, after any earlier transfer.
+            let issue = reported_time.filter(|_| {
+                !self.active.iter().any(|tx| tx.target == 3 && !tx.write)
+                    && self
+                        .waiting
+                        .iter()
+                        .filter(|tx| tx.target == 3 && !tx.write)
+                        .count()
+                        == 1
+            });
+            let tx = self.waiting.back_mut().unwrap();
+            tx.flash = Some((address & !31, hit));
+            tx.flash_issue = issue.map(|time| time.clamp(self.last_flash_completion, self.now));
         }
         Ok(id)
     }
@@ -257,10 +283,12 @@ impl Fabric {
                     self.flash_buffer_misses += 1;
                 }
             }
-            t.finish = self
-                .now
+            t.finish = t
+                .flash_issue
+                .unwrap_or(self.now)
                 .checked_add(t.service)
-                .ok_or("fabric time overflow")?;
+                .ok_or("fabric time overflow")?
+                .max(self.now);
             self.last_ahb[target - 1] = winner;
             self.active.push(t);
         }
@@ -297,6 +325,7 @@ impl Fabric {
                     let t = self.active.remove(i);
                     if t.target == 3 && !t.write {
                         self.flash_buffer = t.flash.map(|(word, _)| word);
+                        self.last_flash_completion = next;
                     }
                     if t.target <= 7 {
                         self.axi.complete(t.ini, t.write)?;

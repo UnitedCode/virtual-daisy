@@ -1458,6 +1458,25 @@ identical input blocks because they retain state from earlier calls.
 The production captures above measure the gap with firmware-controlled
 interrupts and DMA buffers.
 
+### Renode timing profile
+
+`emulate --timing renode` keeps the reference's whole-cycle bus waits
+across peripheral ticks. A flash fetch can use the time since the last
+CPU progress report when the flash port was idle. DMA polls every 1 µs.
+
+| Board | Window | Rust frames | Renode frames | First differing frame | Shared sample RMS error |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rev4 | 80 ms | 3,726 | 3,725 | 1,483 | 0.001393418 |
+| Rev5 | 80 ms | 3,241 | 3,241 | None | 0 |
+| Rev5 | 200 ms | 9,024 | 9,023 | None in overlap | 0 |
+| Rev7 | 80 ms | 3,726 | 3,725 | 1,483 | 0.001393418 |
+
+The same ELF and WAV described above produced these captures. Rev5
+passes the full 80 ms bit-for-bit check. In the 200 ms run, all 9,023
+shared frames match. The Rust serial clock starts about 11 µs earlier
+and emits an extra frame before the capture ends. The normal firmware
+ran on both hosts with no replayed ring data or forced interrupts.
+
 ### TIM2 compare toggle (v0.2.83)
 
 In toggle mode, TIM2 reverses the channel output on each compare match. AF1

@@ -96,6 +96,7 @@ pub struct SystemMemory {
     pub cpu_wait_ns: u64,
     pub cpu_wait_yields: u64,
     pub dma_wait_yields: u64,
+    fetch_issue: Option<u64>,
     replay: BTreeMap<u64, Vec<CpuAccess>>,
     access_context: Option<u64>,
     access_log: Vec<CpuAccess>,
@@ -166,6 +167,7 @@ impl Default for SystemMemory {
             cpu_wait_ns: 0,
             cpu_wait_yields: 0,
             dma_wait_yields: 0,
+            fetch_issue: None,
             replay: BTreeMap::new(),
             access_context: None,
             access_log: Vec::new(),
@@ -705,7 +707,16 @@ impl SystemMemory {
         let Some((target, service)) = self.target(key_address, bytes, bus_write)? else {
             return Ok(0);
         };
-        let Some(id) = self.submit_bus(2, key_address, bytes, bus_write, target, service)? else {
+        let fetch_issue = if instruction { self.fetch_issue } else { None };
+        let Some(id) = self.submit_bus(
+            2,
+            key_address,
+            bytes,
+            bus_write,
+            (target, service),
+            fetch_issue,
+        )?
+        else {
             let ns = self.fabric.next_event();
             return Ok(self.cpu_wait(ns));
         };
@@ -936,7 +947,7 @@ impl SystemMemory {
         let Some((target, service)) = self.target(address, 4, write)? else {
             return Err("unmodeled DMA bus target");
         };
-        let ticket = self.submit_bus(1, address, 4, write, target, service)?;
+        let ticket = self.submit_bus(1, address, 4, write, (target, service), None)?;
         // Submission is asynchronous even when service finishes before the
         // next 1µs poll; the bridge yields without committing NDTR/IRQ yet.
         self.dma_wait_yields += 1;
@@ -948,8 +959,8 @@ impl SystemMemory {
         address: u32,
         bytes: usize,
         write: bool,
-        target: usize,
-        service: u64,
+        (target, service): (usize, u64),
+        fetch_issue: Option<u64>,
     ) -> Result<Option<u64>> {
         if target == 5 {
             self.fabric.submit_sdram(ini, address, bytes, write)
@@ -958,7 +969,8 @@ impl SystemMemory {
                 self.hclk.ok_or("flash clock stopped")?,
                 (bytes as u64).div_ceil(8),
             );
-            self.fabric.submit_flash(ini, address, service, beat)
+            self.fabric
+                .submit_flash_with_issue(ini, address, service, beat, fetch_issue)
         } else {
             self.fabric.submit(ini, target, write, service)
         }
@@ -1557,6 +1569,17 @@ impl SystemMemory {
                 generation: self.instruction_generation,
             });
         Ok(false)
+    }
+    pub(crate) fn runtime_fetch_with_issue(
+        &mut self,
+        address: u32,
+        bytes: u32,
+        reported_time: Option<u64>,
+    ) -> Result<bool> {
+        self.fetch_issue = reported_time;
+        let result = self.runtime_fetch(address, bytes);
+        self.fetch_issue = None;
+        result
     }
     fn invalidate_fetch_validations(&mut self) {
         self.instruction_generation = self.instruction_generation.wrapping_add(1);

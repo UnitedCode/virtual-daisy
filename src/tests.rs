@@ -1,5 +1,29 @@
 use super::*;
 
+#[test]
+fn reference_fetch_uses_idle_flash_time_and_respects_previous_service() {
+    let mut fabric = bus::Fabric::default();
+    fabric.advance(100).unwrap();
+    let first = fabric
+        .submit_flash_with_issue(2, 0x0800_0000, 25, 5, Some(80))
+        .unwrap()
+        .unwrap();
+    fabric.advance(104).unwrap();
+    assert!(!fabric.take_ready(first));
+    fabric.advance(105).unwrap();
+    assert!(fabric.take_ready(first));
+
+    fabric.advance(110).unwrap();
+    let next = fabric
+        .submit_flash_with_issue(2, 0x0800_0020, 25, 5, Some(90))
+        .unwrap()
+        .unwrap();
+    fabric.advance(129).unwrap();
+    assert!(!fabric.take_ready(next));
+    fabric.advance(130).unwrap();
+    assert!(fabric.take_ready(next));
+}
+
 #[cfg(feature = "rust-host")]
 #[test]
 fn psr_adapter_service_matches_the_independent_arm_records_and_rejects_bad_requests() {

@@ -126,6 +126,7 @@ pub struct Seed {
     beats: [Option<Beat>; 8],
     disables: [Option<u32>; 8],
     pending_dma: u32,
+    last_reported_cpu_time: Option<u64>,
     dma_service: DmaService,
     last_dma_poll: u64,
 }
@@ -208,6 +209,7 @@ impl Seed {
             beats: [None; 8],
             disables: [None; 8],
             pending_dma: 0,
+            last_reported_cpu_time: None,
             dma_service: DmaService::Bus,
             last_dma_poll: 0,
         };
@@ -298,6 +300,9 @@ impl Seed {
         self.waiting = false;
         self.wait_ns = 0;
         self.reset_requested = false;
+        if let Some(time) = &mut self.last_reported_cpu_time {
+            *time = self.now;
+        }
         self.rate = Rate {
             numerator: 64_000_000,
             denominator: 1,
@@ -407,6 +412,15 @@ impl Seed {
         self.advance_peripherals(end)
     }
     fn advance_peripherals(&mut self, end: u64) -> Result<(), Error> {
+        if let Some(reported) = &mut self.last_reported_cpu_time {
+            // Renode synchronizes at the scheduler boundary and when it
+            // resumes a memory transaction after yielding for the bus.
+            if self.waiting {
+                *reported = end;
+            } else if end / RENODE_DMA_POLL_NS != self.now / RENODE_DMA_POLL_NS {
+                *reported = end - end % RENODE_DMA_POLL_NS;
+            }
+        }
         let ns = end - self.now;
         self.now = end;
         if !self.functional {
@@ -499,7 +513,14 @@ impl Seed {
         }
         // Invert synchronize's accumulated phase, rather than starting a new
         // clock period at every wait. Select the first edge reaching the event.
-        let cycles = (u128::from(ns) * u128::from(self.rate.numerator) - self.fraction)
+        // The reference converts a bus wait into a whole number of CPU
+        // cycles before it skips execution.
+        let fraction = if self.waiting && self.last_reported_cpu_time.is_some() {
+            0
+        } else {
+            self.fraction
+        };
+        let cycles = (u128::from(ns) * u128::from(self.rate.numerator) - fraction)
             .div_ceil(u128::from(self.rate.denominator) * 1_000_000_000)
             .max(1);
         Ok(cycles.min(u128::from(u32::MAX)) as u32)
@@ -1002,6 +1023,16 @@ impl Seed {
         }
         Fault::Preciserr
     }
+    pub(super) fn set_reference_cpu_timing(&mut self, enabled: bool) {
+        self.last_reported_cpu_time = enabled.then_some(self.now);
+    }
+    pub(super) fn reference_bus_wait(&self) -> Option<(u64, bool)> {
+        if !self.waiting || self.last_reported_cpu_time.is_none() {
+            return None;
+        }
+        let remaining = self.wait_deadline.saturating_sub(self.now);
+        (remaining != 0).then_some((remaining, self.memory.wait_interruptible))
+    }
     fn failure(&mut self, a: u32, w: usize, write: bool, error: &str) -> Fault {
         if crate::qspi::mapped_bus_error(error)
             || crate::bus::sdram_bus_error(error)
@@ -1022,6 +1053,11 @@ impl Seed {
         Fault::Preciserr
     }
     fn cpu_transfer(&mut self, a: u32, w: usize, write: bool, v: u32) -> Result<u32, Fault> {
+        if Self::tcm(a, w).is_none() {
+            if let Some(reported) = &mut self.last_reported_cpu_time {
+                *reported = self.now;
+            }
+        }
         let previous = self.log.get(self.cursor).copied();
         if let Some(previous) = previous {
             if (previous.address, previous.width, previous.write) != (a, w, write)
@@ -1129,7 +1165,10 @@ impl Seed {
         self.memory
             .decode_instruction(a, 2)
             .map_err(|e| self.failure(a, 2, false, e))?;
-        match self.memory.runtime_fetch(a, 2) {
+        match self
+            .memory
+            .runtime_fetch_with_issue(a, 2, self.last_reported_cpu_time)
+        {
             Ok(_) => {
                 if self.memory.has_cpu_debt() {
                     let ns = self.memory.take_cpu_debt();

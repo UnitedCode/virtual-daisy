@@ -8,7 +8,7 @@ use std::{
 };
 use virtual_daisy::{
     board::Board,
-    machine::{InstructionPacing, Machine},
+    machine::{InstructionPacing, Machine, TimingProfile},
 };
 #[path = "../cpu/fixtures/divide_probe_cases.rs"]
 mod divide_cases;
@@ -522,6 +522,7 @@ fn masked_tx_irq_delays_the_first_loopback_samples_then_recovers() {
         assert_eq!(machine.read32(0xe000_ed28).unwrap(), 0);
         let output = machine.take_audio();
         if !flags.is_empty() {
+            verify_reference_timing_audio(&image, &input, &output);
             export_loopback("VIRTUAL_DAISY_LOOPBACK_OUT", &image, &input, &output);
         }
         fs::remove_dir_all(directory).unwrap();
@@ -559,8 +560,20 @@ fn system_reset_restores_clock_gates_and_restarts_flash_firmware() {
     let output = machine.take_audio();
     assert!(output.len() > 1200);
     assert!(output.iter().any(|&frame| frame != [0.; 2]));
+    verify_reference_timing_audio(&image, &input, &output);
     export_loopback("VIRTUAL_DAISY_RESET_OUT", &image, &input, &output);
     fs::remove_dir_all(directory).unwrap();
+}
+
+fn verify_reference_timing_audio(image: &[u8], input: &[[f32; 2]], expected: &[[f32; 2]]) {
+    let mut machine = Machine::from_elf(Board::Rev5, image).unwrap();
+    machine.set_timing_profile(TimingProfile::Renode).unwrap();
+    machine.input_at_rate(input, 48_014).unwrap();
+    machine.run_until(20_000_000, 3_000_000).unwrap();
+    let stats = machine.audio_capture_stats();
+    assert_eq!((stats.underruns, stats.overruns), (0, 0));
+    assert_eq!(machine.read32(0xe000_ed28).unwrap(), 0);
+    assert_eq!(machine.take_audio(), expected);
 }
 
 fn loopback_input() -> Vec<[f32; 2]> {

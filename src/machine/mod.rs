@@ -113,6 +113,43 @@ impl fmt::Display for DmaService {
     }
 }
 
+/// Timing defaults for the timed Rust host.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TimingProfile {
+    /// Use the modeled core costs and transfer deadlines.
+    #[default]
+    Native,
+    /// Use one-cycle instruction pacing and the reference bus schedule.
+    Renode,
+}
+
+impl TimingProfile {
+    /// Default instruction pacing for this profile.
+    pub const fn instruction_pacing(self) -> InstructionPacing {
+        match self {
+            Self::Native => InstructionPacing::Modeled,
+            Self::Renode => InstructionPacing::OneCycle,
+        }
+    }
+
+    /// Default DMA service policy for this profile.
+    pub const fn dma_service(self) -> DmaService {
+        match self {
+            Self::Native => DmaService::Bus,
+            Self::Renode => DmaService::Renode,
+        }
+    }
+}
+
+impl fmt::Display for TimingProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Native => "native",
+            Self::Renode => "renode",
+        })
+    }
+}
+
 /// A CPU and Seed board with no instrument-specific assumptions.
 pub struct Machine {
     cpu: Processor,
@@ -255,6 +292,14 @@ impl Machine {
     pub fn set_dma_service(&mut self, service: DmaService) -> Result<(), Error> {
         self.seed.borrow_mut().set_dma_service(service)
     }
+    /// Select the host's CPU and bus timing defaults. Guest resets retain the profile.
+    pub fn set_timing_profile(&mut self, profile: TimingProfile) -> Result<(), Error> {
+        self.set_instruction_pacing(profile.instruction_pacing())?;
+        self.set_dma_service(profile.dma_service())?;
+        let mut seed = self.seed.borrow_mut();
+        seed.set_reference_cpu_timing(profile == TimingProfile::Renode);
+        Ok(())
+    }
     fn service(&mut self) -> Result<(), Error> {
         let mut seed = self.seed.borrow_mut();
         seed.synchronize(self.cpu.cycle_count)?;
@@ -303,6 +348,16 @@ impl Machine {
             self.irq_levels = [0; 5];
             self.resets += 1;
             return Ok(());
+        }
+        let bus_wait = self.seed.borrow().reference_bus_wait();
+        if let Some((remaining, interruptible)) = bus_wait {
+            if !interruptible || self.cpu.get_pending_exception().is_none() {
+                let cycles = self.seed.borrow().next_cycles(remaining.min(maximum_ns))?;
+                self.cpu.advance_wait_cycles(
+                    cycles.min(self.cpu.next_systick_cycles().unwrap_or(u32::MAX)),
+                );
+                return self.service();
+            }
         }
         if self.cpu.sleeping
             && self.cpu.get_pending_exception().is_none()
