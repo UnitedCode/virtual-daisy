@@ -128,6 +128,7 @@ pub struct Seed {
     disables: [Option<u32>; 8],
     pending_dma: u32,
     last_reported_cpu_time: Option<u64>,
+    publish_after_rcc_write: bool,
     pending_core_rate: Option<(u64, Rate)>,
     dma_service: DmaService,
     last_dma_poll: u64,
@@ -212,6 +213,7 @@ impl Seed {
             disables: [None; 8],
             pending_dma: 0,
             last_reported_cpu_time: None,
+            publish_after_rcc_write: false,
             pending_core_rate: None,
             dma_service: DmaService::Bus,
             last_dma_poll: 0,
@@ -304,6 +306,7 @@ impl Seed {
         self.wait_ns = 0;
         self.reset_requested = false;
         self.pending_core_rate = None;
+        self.publish_after_rcc_write = false;
         if let Some(time) = &mut self.last_reported_cpu_time {
             *time = self.now;
         }
@@ -395,6 +398,7 @@ impl Seed {
         let mut delta = cycles
             .checked_sub(self.cycles)
             .ok_or("CPU clock moved backwards")?;
+        let publish = delta != 0 && std::mem::take(&mut self.publish_after_rcc_write);
         self.cycles = cycles;
         if let Some((deadline, rate)) = self.pending_core_rate {
             let remaining_ns = deadline.saturating_sub(self.now);
@@ -408,7 +412,11 @@ impl Seed {
                 self.apply_core_rate(rate);
             }
         }
-        self.advance_core_time(delta)
+        self.advance_core_time(delta)?;
+        if publish {
+            self.last_reported_cpu_time = Some(self.now);
+        }
+        Ok(())
     }
     fn advance_core_time(&mut self, delta: u64) -> Result<(), Error> {
         self.fraction += u128::from(delta) * u128::from(self.rate.denominator) * 1_000_000_000;
@@ -1090,6 +1098,7 @@ impl Seed {
             }
         }
         self.last_reported_cpu_time = enabled.then_some(self.now);
+        self.publish_after_rcc_write = false;
     }
     fn set_core_rate(&mut self, rate: Rate) {
         if rate == self.rate {
@@ -1740,6 +1749,15 @@ impl Bus for Device {
         if let Some(context) = s.context.take() {
             s.replay.remove(&context);
         }
+        if s.last_reported_cpu_time.is_some() {
+            // The reference observes the completed RCC write before issuing
+            // the next fetch. Publish progress after the instruction retires.
+            s.publish_after_rcc_write |= s.log.iter().any(|access| {
+                access.write
+                    && access.fault.is_none()
+                    && (0x58024400..=0x580247ff).contains(&access.address)
+            });
+        }
         s.log.clear();
         s.fetch_log.clear();
         s.cursor = 0;
@@ -2102,6 +2120,28 @@ mod clock_deadline_tests {
         seed.synchronize(65).unwrap();
         assert_eq!(seed.now, 1062);
         assert_eq!(seed.rate, Rate::new(16_000_000, 1));
+    }
+
+    #[test]
+    fn reference_rcc_write_reports_the_retired_instruction() {
+        let seed = Rc::new(RefCell::new(Seed::new(Board::Rev5).unwrap()));
+        let device = Device(Rc::clone(&seed));
+        seed.borrow_mut().set_reference_timing(true);
+        seed.borrow_mut().synchronize(32).unwrap();
+        device.begin_instruction(0x08000000, 0x2001f000, false);
+        seed.borrow_mut()
+            .cpu_transfer(0x58024400, 4, true, 1 | (2 << 3))
+            .unwrap();
+        device.finish_instruction();
+
+        let mut seed = seed.borrow_mut();
+        seed.synchronize(32).unwrap();
+        assert_eq!(seed.last_reported_cpu_time, Some(500));
+        seed.synchronize(33).unwrap();
+        assert_eq!(seed.last_reported_cpu_time, Some(515));
+        seed.synchronize(34).unwrap();
+        assert_eq!(seed.now, 531);
+        assert_eq!(seed.last_reported_cpu_time, Some(515));
     }
 
     #[test]
