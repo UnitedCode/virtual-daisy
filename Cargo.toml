@@ -1,6 +1,6 @@
 [package]
 name = "virtual-daisy"
-version = "0.2.91"
+version = "0.2.92"
 edition = "2021"
 publish = false
 authors = ["Nathan Bradshaw", "Enoch Bradshaw"]

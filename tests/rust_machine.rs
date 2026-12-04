@@ -1,7 +1,7 @@
 #![cfg(feature = "rust-host")]
 use virtual_daisy::{
     board::Board,
-    machine::{InstructionPacing, Machine},
+    machine::{DmaService, InstructionPacing, Machine},
 };
 
 fn firmware() -> Vec<u8> {
@@ -18,6 +18,43 @@ fn actual_arm_loads_and_stores_complete_through_the_shared_memory_path() {
     let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
     m.run_until(10_000, 2000).unwrap();
     assert_eq!(m.read32(0x20000000).unwrap(), 0x12345678);
+}
+
+#[test]
+fn renode_dma_service_finishes_each_bus_leg_on_its_poll() {
+    const DMA1: u32 = 0x4002_0000;
+    const SOURCE: u32 = 0x3000_0000;
+    const DESTINATION: u32 = 0x3000_0004;
+    let mut code = firmware();
+    code[0x80..0x84].copy_from_slice(&[0x30, 0xbf, 0xfe, 0xe7]); // WFI; b .
+
+    for timing in [DmaService::Bus, DmaService::Renode] {
+        let mut machine = Machine::from_binary(Board::Rev5, &code).unwrap();
+        machine.set_dma_service(timing).unwrap();
+        machine.write32(0x5802_44d8, 1).unwrap();
+        machine.write32(SOURCE, 0x1234_5678).unwrap();
+        machine.write32(DMA1 + 0x14, 1).unwrap(); // One DMA word.
+        machine.write32(DMA1 + 0x18, SOURCE).unwrap();
+        machine.write32(DMA1 + 0x1c, DESTINATION).unwrap();
+        machine
+            .write32(DMA1 + 0x10, (2 << 13) | (2 << 11) | 1)
+            .unwrap();
+        machine.request_dma(0).unwrap();
+        machine.run_until(2_900, 500).unwrap();
+        let early = if timing == DmaService::Bus {
+            0x1234_5678
+        } else {
+            0
+        };
+        assert_eq!(machine.read32(DESTINATION).unwrap(), early);
+        assert_eq!(
+            machine.read32(DMA1).unwrap() & (1 << 5) != 0,
+            timing == DmaService::Bus
+        );
+        machine.run_until(3_100, 500).unwrap();
+        assert_eq!(machine.read32(DESTINATION).unwrap(), 0x1234_5678);
+        assert_ne!(machine.read32(DMA1).unwrap() & (1 << 5), 0);
+    }
 }
 
 #[test]
