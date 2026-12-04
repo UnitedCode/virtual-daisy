@@ -24,6 +24,20 @@ fn reference_fetch_uses_idle_flash_time_and_respects_previous_service() {
     assert!(fabric.take_ready(next));
 }
 
+#[test]
+fn reference_flash_keeps_service_time_when_delivery_is_already_due() {
+    let mut fabric = bus::Fabric::default();
+    fabric.advance(200).unwrap();
+    for (address, issue) in [(0x0800_0000, 150), (0x0800_0020, 175)] {
+        let ticket = fabric
+            .submit_flash_with_issue(2, address, 25, 5, Some(issue))
+            .unwrap()
+            .unwrap();
+        fabric.advance(200).unwrap();
+        assert!(fabric.take_ready(ticket));
+    }
+}
+
 #[cfg(feature = "rust-host")]
 #[test]
 fn psr_adapter_service_matches_the_independent_arm_records_and_rejects_bad_requests() {

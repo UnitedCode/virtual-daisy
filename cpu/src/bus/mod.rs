@@ -34,6 +34,10 @@ pub trait Bus {
     fn systick_reference_divider(&self) -> u32 {
         1
     }
+    /// Use a limit timer that reloads as soon as the count reaches zero.
+    fn systick_reloads_at_limit(&self) -> bool {
+        false
+    }
     /// Opt into restartable instructions. The bus must own mutable guest memory
     /// and replay completed accesses when an instruction is retried.
     fn transactional(&self) -> bool {
@@ -48,6 +52,10 @@ pub trait Bus {
     /// Whether an eligible exception may abandon the current deferred access.
     fn can_preempt(&self) -> bool {
         true
+    }
+    /// Extra CPU cycles charged for entry after the stack and vector bus waits.
+    fn exception_entry_cycles(&self) -> u32 {
+        12
     }
     /// Commit a completed instruction and release its replay log.
     fn finish_instruction(&self) {}

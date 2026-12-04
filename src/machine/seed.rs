@@ -1,6 +1,7 @@
 use super::{
     adc::Scan,
     exti::Exti,
+    reference_flash::ReferenceFlash,
     serial::Serial,
     timer::Timer,
     wire::{I2c, Transfer},
@@ -110,7 +111,7 @@ pub struct Seed {
     pub(super) audio_frame_span_ns: Option<(u64, u64)>,
     captured: Vec<[f32; 2]>,
     serial_output: Vec<(u64, u8)>,
-    pub(super) reset_requested: bool,
+    reset_at: Option<u64>,
     pub(super) input: super::input::Input,
     pub(super) error: Option<String>,
     pub(super) waiting: bool,
@@ -128,7 +129,8 @@ pub struct Seed {
     disables: [Option<u32>; 8],
     pending_dma: u32,
     last_reported_cpu_time: Option<u64>,
-    publish_after_rcc_write: bool,
+    publish_after_retirement: bool,
+    reference_flash: ReferenceFlash,
     pending_core_rate: Option<(u64, Rate)>,
     dma_service: DmaService,
     last_dma_poll: u64,
@@ -195,7 +197,7 @@ impl Seed {
             audio_frame_span_ns: None,
             captured: Vec::new(),
             serial_output: Vec::new(),
-            reset_requested: false,
+            reset_at: None,
             input: super::input::Input::default(),
             error: None,
             waiting: false,
@@ -213,7 +215,8 @@ impl Seed {
             disables: [None; 8],
             pending_dma: 0,
             last_reported_cpu_time: None,
-            publish_after_rcc_write: false,
+            publish_after_retirement: false,
+            reference_flash: ReferenceFlash::default(),
             pending_core_rate: None,
             dma_service: DmaService::Bus,
             last_dma_poll: 0,
@@ -270,6 +273,9 @@ impl Seed {
     fn sync_memory(&mut self) -> Result<(), &'static str> {
         crate::synchronize_memory(&mut self.memory, &self.clock, &mut self.fmc, self.now)
     }
+    pub(super) fn reset_due(&self) -> bool {
+        self.reset_at.is_some_and(|deadline| self.now >= deadline)
+    }
     pub(super) fn reset_board(&mut self) -> Result<(), Error> {
         self.preserve_audio_capture();
         self.serial_output.extend(self.serial.reset(self.now));
@@ -304,9 +310,10 @@ impl Seed {
         self.return_wait = false;
         self.waiting = false;
         self.wait_ns = 0;
-        self.reset_requested = false;
+        self.reset_at = None;
         self.pending_core_rate = None;
-        self.publish_after_rcc_write = false;
+        self.publish_after_retirement = false;
+        self.reference_flash = ReferenceFlash::default();
         if let Some(time) = &mut self.last_reported_cpu_time {
             *time = self.now;
         }
@@ -398,7 +405,7 @@ impl Seed {
         let mut delta = cycles
             .checked_sub(self.cycles)
             .ok_or("CPU clock moved backwards")?;
-        let publish = delta != 0 && std::mem::take(&mut self.publish_after_rcc_write);
+        let publish = delta != 0 && std::mem::take(&mut self.publish_after_retirement);
         self.cycles = cycles;
         if let Some((deadline, rate)) = self.pending_core_rate {
             let remaining_ns = deadline.saturating_sub(self.now);
@@ -456,7 +463,15 @@ impl Seed {
         }
         self.serial.advance(self.now);
         let timer_rate = self.timer_rate()?;
+        let timer_deadline = self.last_reported_cpu_time.is_some()
+            && self
+                .timer
+                .next_ns(timer_rate)
+                .is_some_and(|delay| delay <= ns);
         self.timer.advance(ns, timer_rate);
+        if timer_deadline {
+            self.last_reported_cpu_time = Some(self.now);
+        }
         self.sync_timer_pins()?;
         self.advance_adc(ns)?;
         let qrate = self.clock.qspi_clock()?;
@@ -569,6 +584,9 @@ impl Seed {
             ns = ns.min(t);
         }
         if let Some((deadline, _)) = self.pending_core_rate {
+            ns = ns.min(deadline.saturating_sub(self.now).max(1));
+        }
+        if let Some(deadline) = self.reset_at {
             ns = ns.min(deadline.saturating_sub(self.now).max(1));
         }
         // The SAI deadline is read without mutating FIFO state.
@@ -968,7 +986,14 @@ impl Seed {
             }
             0x40011000..=0x4001102c => self.write_serial(a - 0x40011000, v)?,
             0x40000000..=0x40000050 => {
-                self.timer.write(a - 0x40000000, v)?;
+                let offset = a - 0x40000000;
+                let starts = cpu && offset == 0 && v & 1 != 0 && self.timer.read(0)? & 1 == 0;
+                self.timer.write(offset, v)?;
+                if let Some(published) = self.last_reported_cpu_time.filter(|_| starts) {
+                    // The reference starts the timer on its published clock
+                    // when CEN changes. Account for that elapsed fraction.
+                    self.timer.advance(self.now - published, self.timer_rate()?);
+                }
                 self.sync_timer_pins()?;
             }
             0x40020800..=0x4002083f => {
@@ -1088,6 +1113,13 @@ impl Seed {
                 // The transaction log still protects completed data accesses.
                 self.fetch_log.clear();
             }
+            let budget = self.reference_instruction_budget().unwrap_or(1);
+            if self
+                .reference_flash
+                .interrupt_block(&mut self.memory, pc, budget)
+            {
+                self.fetch_log.clear();
+            }
         }
         self.stall(ns)
     }
@@ -1099,7 +1131,17 @@ impl Seed {
             }
         }
         self.last_reported_cpu_time = enabled.then_some(self.now);
-        self.publish_after_rcc_write = false;
+        self.publish_after_retirement = false;
+        self.reference_flash = ReferenceFlash::default();
+    }
+    fn reference_instruction_budget(&self) -> Result<usize, &'static str> {
+        let mut ns = RENODE_CPU_QUANTUM_NS - self.now % RENODE_CPU_QUANTUM_NS;
+        if let Some(timer) = self.timer.next_ns(self.timer_rate()?) {
+            ns = ns.min(timer);
+        }
+        let cycles = u128::from(ns) * u128::from(self.rate.numerator)
+            / (u128::from(self.rate.denominator) * 1_000_000_000);
+        Ok(cycles.max(1) as usize)
     }
     fn set_core_rate(&mut self, rate: Rate) {
         if rate == self.rate {
@@ -1144,7 +1186,15 @@ impl Seed {
         Fault::Preciserr
     }
     fn cpu_transfer(&mut self, a: u32, w: usize, write: bool, v: u32) -> Result<u32, Fault> {
-        if Self::tcm(a, w).is_none() {
+        // The reference publishes memory time only on accesses routed through
+        // the architecture adapter. DWT and ordinary MMIO have their own clocks.
+        let synchronizes_memory = SystemMemory::is_ram(a, w)
+            || SystemMemory::is_flash(a, w)
+            || SystemMemory::is_qspi(a, w)
+            || matches!(a, 0x51000000..=0x510fffff | 0x52002000..=0x520021ff)
+            || (write
+                && matches!(a, 0x58024400..=0x580247ff | 0xe000ed84 | 0xe000ed94..=0xe000edb8 | 0xe000ef50..=0xe000ef74));
+        if self.phase == 0 && synchronizes_memory {
             if let Some(reported) = &mut self.last_reported_cpu_time {
                 *reported = self.now;
             }
@@ -1253,12 +1303,36 @@ impl Seed {
         {
             return Err(self.failure(a, 2, false, "instruction fetch outside populated memory"));
         }
+        let pc = (self.context.unwrap_or(0) >> 32) as u32;
+        let quantum = self.now / RENODE_CPU_QUANTUM_NS;
+        if self.last_reported_cpu_time.is_some() && a == pc {
+            if let Some((first, second)) = self.reference_flash.instruction(pc, quantum) {
+                if let Some(second) = second {
+                    self.fetch_log.push((pc + 2, Ok(second)));
+                }
+                return Ok(first);
+            }
+        }
         self.memory
             .decode_instruction(a, 2)
             .map_err(|e| self.failure(a, 2, false, e))?;
+        let prepare_block = self.last_reported_cpu_time.is_some()
+            && a == pc
+            && SystemMemory::is_flash(a, 2)
+            && !self.memory.single_instruction_translation(a);
+        let extent = if prepare_block {
+            let budget = self
+                .reference_instruction_budget()
+                .map_err(|error| self.failure(a, 2, false, error))?;
+            self.reference_flash
+                .extent(&mut self.memory, a, budget)
+                .map_err(|error| self.failure(a, 2, false, error))?
+        } else {
+            2
+        };
         match self
             .memory
-            .runtime_fetch_with_issue(a, 2, self.last_reported_cpu_time)
+            .runtime_fetch_with_issue(a, extent, self.last_reported_cpu_time)
         {
             Ok(_) => {
                 if self.memory.has_cpu_debt() {
@@ -1273,6 +1347,11 @@ impl Seed {
             .read_instruction(a, 2)
             .map(|v| v as u16)
             .map_err(|e| self.failure(a, 2, false, e))?;
+        if prepare_block {
+            self.reference_flash
+                .install(&mut self.memory, a, extent, quantum, value)
+                .map_err(|error| self.failure(a, 2, false, error))?;
+        }
         // The modeled instruction service already transferred this line. Hold
         // both halves of a Thumb-32 word together instead of requesting it twice.
         // A word crossing the service-line boundary needs its second transaction.
@@ -1673,6 +1752,9 @@ impl Bus for Device {
     fn systick_reference_divider(&self) -> u32 {
         8
     }
+    fn systick_reloads_at_limit(&self) -> bool {
+        self.0.borrow().last_reported_cpu_time.is_some()
+    }
     fn validate_access(
         &self,
         address: u32,
@@ -1729,6 +1811,9 @@ impl Bus for Device {
                 s.memory.abandon_wait(remaining);
             }
         }
+        if exception {
+            s.reference_flash.abandon_block();
+        }
         let context = ((u64::from(pc) << 32) | u64::from(sp)) ^ if exception { 1 << 63 } else { 0 };
         s.context = Some(context);
         (s.log, s.fetch_log) = s.replay.remove(&context).unwrap_or_default();
@@ -1743,7 +1828,17 @@ impl Bus for Device {
     }
     fn can_preempt(&self) -> bool {
         let s = self.0.borrow();
-        !s.waiting || s.memory.wait_interruptible
+        if s.waiting {
+            return s.memory.wait_interruptible;
+        }
+        s.reference_flash.at_boundary(s.now / RENODE_CPU_QUANTUM_NS)
+    }
+    fn exception_entry_cycles(&self) -> u32 {
+        if self.0.borrow().last_reported_cpu_time.is_some() {
+            0
+        } else {
+            12
+        }
     }
     fn finish_instruction(&self) {
         let mut s = self.0.borrow_mut();
@@ -1751,13 +1846,32 @@ impl Bus for Device {
             s.replay.remove(&context);
         }
         if s.last_reported_cpu_time.is_some() {
-            // The reference observes the completed RCC write before issuing
-            // the next fetch. Publish progress after the instruction retires.
-            s.publish_after_rcc_write |= s.log.iter().any(|access| {
+            let maintains_cache = s.log.iter().any(|access| {
                 access.write
                     && access.fault.is_none()
-                    && (0x58024400..=0x580247ff).contains(&access.address)
+                    && (0xe000ef50..=0xe000ef74).contains(&access.address)
             });
+            if maintains_cache {
+                // The active block continues with its prepared instruction
+                // bytes. Only lookups for the next block are invalidated.
+                s.reference_flash.invalidate_translations();
+            }
+            let publish = maintains_cache
+                || s.log.iter().any(|access| {
+                    access.write
+                        && access.fault.is_none()
+                        && matches!(
+                            access.address,
+                            0x58024400
+                                ..=0x580247ff
+                                    | 0x40000000
+                                    | 0x40000014
+                                    | 0x40000024
+                                    | 0x40000028
+                                    | 0x4000002c
+                        )
+                });
+            s.publish_after_retirement |= s.reference_flash.publish_on_retirement(publish);
         }
         s.log.clear();
         s.fetch_log.clear();
@@ -1811,7 +1925,8 @@ impl Bus for Device {
                 if s.failed_vector == Some(address) {
                     Ok(0)
                 } else {
-                    s.memory.exception_entry(address)
+                    let issue = s.last_reported_cpu_time;
+                    s.memory.exception_entry_with_issue(address, issue)
                 }
             }
             2 => {
@@ -1844,7 +1959,16 @@ impl Bus for Device {
             if v & 3 != 0 {
                 Err("AIRCR debug-only reset/active-clear requests are unsupported")
             } else {
-                s.reset_requested = v & 4 != 0;
+                if v & 4 != 0 && s.reset_at.is_none() {
+                    let delay = if s.last_reported_cpu_time.is_some() {
+                        // Renode queues SYSRESETREQ for its next synchronized
+                        // scheduler state, after peripherals finish this interval.
+                        RENODE_CPU_QUANTUM_NS - s.now % RENODE_CPU_QUANTUM_NS
+                    } else {
+                        0
+                    };
+                    s.reset_at = Some(s.now.saturating_add(delay));
+                }
                 Ok(())
             }
         } else if a == 0xe000edfc {
@@ -1853,6 +1977,16 @@ impl Bus for Device {
         } else {
             s.memory.write_scb(u64::from(a - 0xe000e000), v)
         };
+        if a == 0xe000ed14
+            && result.is_ok()
+            && s.context.is_some()
+            && s.last_reported_cpu_time.is_some()
+        {
+            s.last_reported_cpu_time = Some(s.now);
+            s.publish_after_retirement = true;
+            s.reference_flash.abandon_block();
+            s.reference_flash.invalidate_translations();
+        }
         result.map_err(|e| s.failure(a, 4, true, e))
     }
     fn trace_config_changed(&mut self, v: u32) -> Result<(), Fault> {

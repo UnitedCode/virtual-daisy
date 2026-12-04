@@ -893,6 +893,17 @@ impl SystemMemory {
             }
         })
     }
+    pub(crate) fn exception_entry_with_issue(
+        &mut self,
+        address: u32,
+        reported_time: Option<u64>,
+    ) -> Result<u64> {
+        let previous_issue = std::mem::replace(&mut self.fetch_issue, reported_time);
+        let result = self.exception_entry(address);
+        self.fetch_issue = previous_issue;
+        result
+    }
+
     pub fn finish_exception_entry(&mut self) -> Result<()> {
         if !self.entry_stores.is_empty() {
             return Err("handler started before stack stores completed");

@@ -489,23 +489,23 @@ fn guest_with_flags(name: &str, flags: &[&str]) -> (PathBuf, Vec<u8>) {
 fn rtt_cursor_moves_on_the_selected_host_schedule() {
     let (directory, _) = guest("rtt_poll");
     let elf = directory.join("rtt_poll.elf");
-    for (profile, expected) in [("native", "SE"), ("renode", "SL")] {
-        let captures = directory.join(profile);
-        let output = Command::new(env!("CARGO_BIN_EXE_virtual-daisy"))
+    for (case, profile, expected, request_rtt) in [
+        ("native", "native", "SE", true),
+        ("renode", "renode", "SL", true),
+        ("renode-default", "renode", "SL", false),
+    ] {
+        let captures = directory.join(case);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_virtual-daisy"));
+        command
             .args(["emulate", "--board", "rev5", "--elf"])
             .arg(&elf)
             .arg("--out")
             .arg(&captures)
-            .args([
-                "--timing",
-                profile,
-                "--duration-ms",
-                "12",
-                "--expect-rtt",
-                expected,
-            ])
-            .output()
-            .unwrap();
+            .args(["--timing", profile, "--duration-ms", "12"]);
+        if request_rtt {
+            command.args(["--expect-rtt", expected]);
+        }
+        let output = command.output().unwrap();
         assert!(
             output.status.success(),
             "{}",

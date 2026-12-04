@@ -7,6 +7,7 @@ mod exti;
 mod i2c_recorder;
 mod image;
 mod input;
+mod reference_flash;
 mod seed;
 mod serial;
 mod timer;
@@ -337,7 +338,7 @@ impl Machine {
     fn step_limit(&mut self, maximum_ns: u64) -> Result<(), Error> {
         self.steps += 1;
         self.service()?;
-        if self.seed.borrow().reset_requested {
+        if self.seed.borrow().reset_due() {
             self.seed.borrow_mut().reset_board()?;
             self.cpu = Self::processor(
                 &self.seed,
@@ -413,7 +414,7 @@ impl Machine {
             let boundary = self.cpu.take_device_boundary();
             if boundary || self.cpu.cycle_count >= deadline || self.cpu.sleeping {
                 self.service()?;
-                if self.seed.borrow().reset_requested {
+                if self.seed.borrow().reset_due() {
                     self.seed.borrow_mut().reset_board()?;
                     let ram = std::mem::replace(&mut self.cpu.sram, RAM::new(0, 0));
                     self.cpu = Self::processor(

@@ -1527,6 +1527,29 @@ read cursor and can change how its log writes execute. The ARM test
 checks when the firmware first sees the cursor move and that a short
 capture still drains its final output.
 
+In v0.2.100 the profile reloads SysTick at the programmed count and
+checks cached Thumb flash a block at a time, as the pinned Renode CPU
+does. It publishes progress at the corresponding clock and interrupt
+boundaries. The CLI also drains RTT when the ELF exposes the control
+block, as the reference runner does.
+
+Guest `SYSRESETREQ` takes effect at the next scheduler boundary. The
+20 ms loopback capture after a guest reset matches all 1,244 frame
+samples and both frame service timestamps.
+
+The frozen Rev5 Synthphone ELF was run on all three board profiles.
+Both stereo inputs match the entire PCM stream and the first and last
+frame service timestamps. The 50 ms Rev4 boundary check also passes.
+
+| Board | 80 ms frames per input | 200 ms frames per input |
+| --- | ---: | ---: |
+| Rev4 | 3,725 | 9,508 |
+| Rev5 | 3,241 | 9,023 |
+| Rev7 | 3,725 | 9,508 |
+
+See [Compare audio with Renode](synthphone.md#compare-audio-with-renode)
+for the fixture and commands.
+
 ### TIM2 compare toggle (v0.2.83)
 
 In toggle mode, TIM2 reverses the channel output on each compare match. AF1

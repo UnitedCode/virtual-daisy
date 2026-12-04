@@ -1134,7 +1134,14 @@ impl Executor for Processor {
                     if let Some(bus) = &self.device {
                         bus.finish_instruction();
                     }
-                    self.advance_wait_cycles(12);
+                    let cycles = if self.one_cycle_instruction_pacing {
+                        self.device
+                            .as_ref()
+                            .map_or(12, |bus| bus.exception_entry_cycles())
+                    } else {
+                        12
+                    };
+                    self.advance_wait_cycles(cycles);
                 }
                 return;
             }

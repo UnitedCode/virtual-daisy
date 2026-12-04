@@ -1,7 +1,7 @@
 #![cfg(feature = "rust-host")]
 use virtual_daisy::{
     board::Board,
-    machine::{DmaService, InstructionPacing, Machine},
+    machine::{DmaService, InstructionPacing, Machine, TimingProfile},
 };
 
 fn firmware() -> Vec<u8> {
@@ -18,6 +18,48 @@ fn actual_arm_loads_and_stores_complete_through_the_shared_memory_path() {
     let mut m = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
     m.run_until(10_000, 2000).unwrap();
     assert_eq!(m.read32(0x20000000).unwrap(), 0x12345678);
+}
+
+#[test]
+fn renode_systick_reloads_when_it_reaches_the_programmed_limit() {
+    const CSR: u32 = 0xe000_e010;
+    const RVR: u32 = CSR + 4;
+    const CVR: u32 = CSR + 8;
+    const COUNT_FLAG: u32 = 1 << 16;
+    let mut code = firmware();
+    code[0x80..0x84].copy_from_slice(&[0x30, 0xbf, 0xfe, 0xe7]); // WFI; b .
+    for (profile, current, count_flag) in [
+        (TimingProfile::Native, 0, 0),
+        (TimingProfile::Renode, 64, COUNT_FLAG),
+    ] {
+        let mut machine = Machine::from_binary(Board::Rev5, &code).unwrap();
+        machine.set_timing_profile(profile).unwrap();
+        machine.write32(RVR, 64).unwrap();
+        machine.write32(CVR, 0).unwrap();
+        assert_eq!(machine.read32(CVR).unwrap(), current);
+        machine.write32(CSR, 5).unwrap(); // Start SysTick on the 64 MHz core clock.
+        machine.run_until(984, 500).unwrap();
+        assert_eq!(machine.read32(CSR).unwrap() & COUNT_FLAG, 0);
+        machine.run_until(1_000, 500).unwrap();
+        assert_eq!(machine.read32(CSR).unwrap() & COUNT_FLAG, count_flag);
+        assert_eq!(machine.read32(CSR).unwrap() & COUNT_FLAG, 0);
+    }
+}
+
+#[test]
+fn renode_system_reset_waits_for_the_next_scheduler_boundary() {
+    let mut code = firmware();
+    code[0x80..0x84].copy_from_slice(&[0x30, 0xbf, 0xfe, 0xe7]); // WFI; b .
+    let mut machine = Machine::from_binary(Board::Rev5, &code).unwrap();
+    machine.set_timing_profile(TimingProfile::Renode).unwrap();
+    machine.run_until(500, 500).unwrap();
+    machine.write32(0xe000_ed0c, 0x05fa_0004).unwrap();
+    machine.run_until(984, 500).unwrap();
+    assert_eq!(machine.resets(), 0);
+    machine.run_until(1_000, 500).unwrap();
+    machine.step().unwrap();
+    assert_eq!(machine.resets(), 1);
+    assert_eq!(machine.time_ns(), 1_000);
 }
 
 #[test]

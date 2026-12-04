@@ -325,7 +325,11 @@ impl Fabric {
                     let t = self.active.remove(i);
                     if t.target == 3 && !t.write {
                         self.flash_buffer = t.flash.map(|(word, _)| word);
-                        self.last_flash_completion = next;
+                        // Delivery cannot move fabric time backwards. The next
+                        // reference fetch can still use the interval after the
+                        // previous read logically completed on the flash port.
+                        self.last_flash_completion =
+                            t.flash_issue.map_or(next, |issue| issue + t.service);
                     }
                     if t.target <= 7 {
                         self.axi.complete(t.ini, t.write)?;
