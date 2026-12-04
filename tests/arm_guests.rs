@@ -445,12 +445,14 @@ fn guest_with_flags(name: &str, flags: &[&str]) -> (PathBuf, Vec<u8>) {
     )
     .unwrap();
     let elf = directory.join(format!("{name}.elf"));
-    let linker = if matches!(name, "audio_dma" | "audio_dma_tx_irq") {
+    if matches!(name, "audio_dma" | "audio_dma_tx_irq") {
         fs::copy(
             root.join("guests/audio_dma_board.rs"),
             directory.join("audio_dma_board.rs"),
         )
         .unwrap();
+    }
+    let linker = if matches!(name, "audio_dma" | "audio_dma_tx_irq" | "rtt_poll") {
         "guests/flash.ld"
     } else {
         "guests/cpu.ld"
@@ -480,6 +482,42 @@ fn guest_with_flags(name: &str, flags: &[&str]) -> (PathBuf, Vec<u8>) {
         .success());
     let bytes = fs::read(elf).unwrap();
     (directory, bytes)
+}
+
+#[test]
+#[ignore = "requires rustup target add thumbv7em-none-eabihf"]
+fn rtt_cursor_moves_on_the_selected_host_schedule() {
+    let (directory, _) = guest("rtt_poll");
+    let elf = directory.join("rtt_poll.elf");
+    for (profile, expected) in [("native", "SE"), ("renode", "SL")] {
+        let captures = directory.join(profile);
+        let output = Command::new(env!("CARGO_BIN_EXE_virtual-daisy"))
+            .args(["emulate", "--board", "rev5", "--elf"])
+            .arg(&elf)
+            .arg("--out")
+            .arg(&captures)
+            .args([
+                "--timing",
+                profile,
+                "--duration-ms",
+                "12",
+                "--expect-rtt",
+                expected,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let run = fs::read_dir(captures).unwrap().next().unwrap().unwrap();
+        assert_eq!(
+            fs::read_to_string(run.path().join("firmware.rtt")).unwrap(),
+            expected
+        );
+    }
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

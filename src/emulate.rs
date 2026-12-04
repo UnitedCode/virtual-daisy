@@ -13,6 +13,7 @@ use virtual_daisy::{
 };
 
 const DEFAULT_STEPS_PER_MS: u64 = 600_000;
+const RENODE_RTT_POLL_MS: u64 = 10;
 
 fn help() -> &'static str {
     "Usage: virtual-daisy demo --board rev5 --out results/demo\n       virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n         [--duration-ms 1000] [--max-steps N] [--input audio.wav] [--resample-input] [--qspi flash.vdnor]\n         [--timing native|renode] [--instruction-pacing modeled|one-cycle] [--dma-service bus|renode]\n         [--i2c-sink 1:0x3c] [--rtt] [--expect-rtt TEXT] [--serial-in actions.csv] [--serial-in-timing wire|immediate]\n\nRust only. No Renode or .NET installation is needed. Captures get a new subdirectory; earlier runs are preserved."
@@ -230,6 +231,10 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut failure = None;
     let mut sent = 0;
     let show_progress = std::io::stderr().is_terminal();
+    let rtt_poll_ms = match timing {
+        TimingProfile::Native => 1,
+        TimingProfile::Renode => RENODE_RTT_POLL_MS,
+    };
     // Drain output throughout the run so long captures do not retain board FIFOs.
     'capture: for ms in 0..duration {
         while let Some(&(time, byte)) = incoming.front().filter(|&&(time, _)| time == ms) {
@@ -251,6 +256,11 @@ pub fn run(args: &[OsString]) -> Result<()> {
             .map_err(|error| error.to_string());
         let logged = rtt
             .as_mut()
+            // Draining RTT writes the guest read cursor. Use the same poll
+            // cadence as the reference host so firmware sees the same input.
+            .filter(|_| {
+                (ms + 1).is_multiple_of(rtt_poll_ms) || ms + 1 == duration || advance.is_err()
+            })
             .map_or(Ok(()), |log| log.drain(&mut machine))
             .map_err(|error| error.to_string());
         if let Err(error) = advance.and(logged) {
