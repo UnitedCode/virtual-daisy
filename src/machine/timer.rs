@@ -19,6 +19,7 @@ pub struct Timer {
     capture_edges: [u8; 4],
     compare_levels: u8,
     counter: u32,
+    reference_period: bool,
 }
 impl Default for Timer {
     fn default() -> Self {
@@ -35,10 +36,22 @@ impl Default for Timer {
             capture_edges: [0; 4],
             compare_levels: 0,
             counter: 0,
+            reference_period: false,
         }
     }
 }
 impl Timer {
+    pub(super) fn set_reference_timing(&mut self, enabled: bool) {
+        self.reference_period = enabled;
+    }
+
+    pub(super) fn reset(&mut self) {
+        *self = Self {
+            reference_period: self.reference_period,
+            ..Self::default()
+        };
+    }
+
     fn register_index(offset: u32) -> Result<usize, &'static str> {
         if !offset.is_multiple_of(4) || offset > 0x50 {
             return Err("unsupported TIM2 register");
@@ -278,6 +291,15 @@ impl Timer {
         }
     }
     fn until_rollover(&self) -> u64 {
+        if self.reference_period {
+            // Renode's LimitTimer fires when the counter reaches its limit.
+            let ticks = if self.counts_down() {
+                self.counter
+            } else {
+                self.arr.saturating_sub(self.counter)
+            };
+            return u64::from(ticks.max(1));
+        }
         if self.counts_down() {
             return u64::from(self.counter) + 1;
         }
@@ -364,7 +386,16 @@ impl Timer {
             self.counter = self.after_steps(self.counter, steps as u32);
             return;
         }
-        self.latch_compares(self.counter, (distance - 1) as u32, true, 0);
+        let before_reload = if self.reference_period {
+            if self.counts_down() {
+                self.counter
+            } else {
+                self.arr.saturating_sub(self.counter)
+            }
+        } else {
+            (distance - 1) as u32
+        };
+        self.latch_compares(self.counter, before_reload, true, 0);
         ticks -= distance * divider;
         self.update(true);
         self.counter = self.reload_count();
@@ -377,7 +408,7 @@ impl Timer {
         // write. Batch further wraps without iterating over every clock edge.
         let divider = u128::from(self.psc) + 1;
         let steps = ticks / divider;
-        let period = u128::from(self.arr) + 1;
+        let period = u128::from(self.arr) + u128::from(!self.reference_period);
         self.latch_compares(self.counter, (steps % period) as u32, false, steps / period);
         self.ticks = (ticks % divider) as u32;
         self.counter = self.after_steps(self.counter, (steps % period) as u32);
@@ -439,6 +470,28 @@ mod tests {
         t.write(0x10, 0).unwrap();
         t.write(0, cr1).unwrap();
         t
+    }
+    #[test]
+    fn reference_clock_uses_the_programmed_tick_limit() {
+        let clock = Some(Rate::new(240_000_000, 1));
+        for direction in [0, 1 << 4] {
+            let mut t = Timer::default();
+            t.set_reference_timing(true);
+            t.reset();
+            t.write(0, direction | 4).unwrap();
+            t.write(0x28, 3).unwrap();
+            t.write(0x2c, 60_000).unwrap();
+            t.write(0x14, 1).unwrap();
+            t.write(0xc, 1).unwrap();
+            t.write(0, direction | 5).unwrap();
+            assert_eq!(t.next_ns(clock), Some(1_000_000));
+            t.advance(999_999, clock);
+            assert!(!t.irq());
+            t.advance(1, clock);
+            assert!(t.irq());
+            assert_eq!(t.read(0x2c).unwrap(), 60_000);
+            assert_eq!(t.next_ns(clock), Some(1_000_000));
+        }
     }
     #[test]
     fn disabled_update_keeps_preloads_and_ug_still_reinitializes_counter() {
