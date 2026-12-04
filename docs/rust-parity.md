@@ -1521,6 +1521,12 @@ Synthphone sets ARR to 60,000 and uses a 60 MHz prescaled clock, so
 the virtual update interrupt occurs every 1 ms. The previous native
 interval in this profile included one more tick, about 17 ns per interrupt.
 
+In v0.2.99, the CLI drains RTT every 10 ms with `--timing renode`, the
+same cadence as the reference runner. Draining moves the firmware's RTT
+read cursor and can change how its log writes execute. The ARM test
+checks when the firmware first sees the cursor move and that a short
+capture still drains its final output.
+
 ### TIM2 compare toggle (v0.2.83)
 
 In toggle mode, TIM2 reverses the channel output on each compare match. AF1
