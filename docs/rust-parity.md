@@ -1450,6 +1450,14 @@ frame 971. Polling on a 0.5 µs clock gave a similar result. Advancing the
 start of TIM2 by the measured 3.4 µs relative to SAI left the waveform
 unchanged in the 1 µs DMA control.
 
+An 80 ms timing control matches the reference frame count and output-ring
+position for each FFT. With two input-ring writes replayed from Renode,
+all 3,241 stereo frames match bit for bit. One of the writes changes the
+third FFT's input. Later FFT calls can produce different output with
+identical input blocks because they retain state from earlier calls.
+The production captures above measure the gap with firmware-controlled
+interrupts and DMA buffers.
+
 ### TIM2 compare toggle (v0.2.83)
 
 In toggle mode, TIM2 reverses the channel output on each compare match. AF1
