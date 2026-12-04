@@ -14,7 +14,7 @@ use std::{
 };
 use zmu_cortex_m::{bus::Bus, core::fault::Fault};
 
-const RENODE_DMA_POLL_NS: u64 = 1_000;
+const RENODE_PERIPHERAL_POLL_NS: u64 = 1_000;
 const RENODE_CPU_QUANTUM_NS: u64 = 1_000;
 
 // TIM2_CH1–4 alternate-function 1 routes on the reference platform.
@@ -418,14 +418,14 @@ impl Seed {
             .now
             .checked_add(ns as u64)
             .ok_or("board time overflow")?;
-        if self.dma_service == DmaService::Renode {
+        if self.dma_service == DmaService::Renode || self.last_reported_cpu_time.is_some() {
             // The peripheral clock can fire between two core clock edges.
             // Timestamp the bus beat at the poll, before advancing to the
             // next instruction or sampling the CPU's interrupt lines.
-            let mut until_poll = RENODE_DMA_POLL_NS - self.now % RENODE_DMA_POLL_NS;
+            let mut until_poll = RENODE_PERIPHERAL_POLL_NS - self.now % RENODE_PERIPHERAL_POLL_NS;
             while end - self.now > until_poll {
                 self.advance_peripherals(self.now + until_poll)?;
-                until_poll = RENODE_DMA_POLL_NS;
+                until_poll = RENODE_PERIPHERAL_POLL_NS;
             }
         }
         self.advance_peripherals(end)
@@ -440,7 +440,8 @@ impl Seed {
                 *reported = end - end % RENODE_CPU_QUANTUM_NS;
             }
         }
-        let ns = end - self.now;
+        let previous = self.now;
+        let ns = end - previous;
         self.now = end;
         if !self.functional {
             self.sync_memory()?;
@@ -457,9 +458,13 @@ impl Seed {
             .1
             .advance_qspi(self.now, qrate)?;
         let (cr, frame) = self.audio_clock_registers()?;
-        let count = self.clock.audio_clock(cr, frame, ns)?;
-        self.next_audio = self.clock.next_audio_ns(cr, frame)?.map(|ns| self.now + ns);
+        let count = self.advance_audio_clock(previous, cr, frame)?;
         if count > 0 {
+            if self.last_reported_cpu_time.is_some() {
+                // The reference DMA poll runs before the SAI tick. A new
+                // frame's FIFO requests are available to the next poll.
+                self.pump_dma()?;
+            }
             let mclk = self.clock.clocks().sai_mclk(cr, frame)?;
             let rate = self.clock.clocks().sample_rate(cr, frame)?;
             self.codec.validate_codec_clocks(mclk, rate)?;
@@ -492,6 +497,35 @@ impl Seed {
         }
         Ok(())
     }
+    fn advance_audio_clock(
+        &mut self,
+        previous: u64,
+        cr: u32,
+        frame: u32,
+    ) -> Result<u32, &'static str> {
+        let reference = self.last_reported_cpu_time.is_some();
+        let (clock_time, elapsed) = if reference {
+            let now = self.now - self.now % RENODE_PERIPHERAL_POLL_NS;
+            let start = previous - previous % RENODE_PERIPHERAL_POLL_NS;
+            (now, now - start)
+        } else {
+            (self.now, self.now - previous)
+        };
+        let count = if reference && elapsed == 0 {
+            0
+        } else {
+            self.clock.audio_clock(cr, frame, elapsed)?
+        };
+        self.next_audio = self.clock.next_audio_ns(cr, frame)?.map(|delay| {
+            clock_time
+                + if reference {
+                    delay.div_ceil(RENODE_PERIPHERAL_POLL_NS) * RENODE_PERIPHERAL_POLL_NS
+                } else {
+                    delay
+                }
+        });
+        Ok(count)
+    }
     fn audio_clock_registers(&mut self) -> Result<(u32, u32), &'static str> {
         let sai = &mut self.peripherals.get_mut(&0x40015800).unwrap().1;
         for base in [0, 32] {
@@ -509,7 +543,7 @@ impl Seed {
         if self.beats.iter().any(Option::is_some) {
             ns = ns.min(1000);
             if self.dma_service == DmaService::Renode {
-                ns = ns.min(RENODE_DMA_POLL_NS - self.now % RENODE_DMA_POLL_NS);
+                ns = ns.min(RENODE_PERIPHERAL_POLL_NS - self.now % RENODE_PERIPHERAL_POLL_NS);
             }
         }
         for event in [
@@ -1038,7 +1072,18 @@ impl Seed {
         }
         Fault::Preciserr
     }
-    pub(super) fn set_reference_cpu_timing(&mut self, enabled: bool) {
+    fn stall_data_access(&mut self, ns: u64) -> Fault {
+        if self.last_reported_cpu_time.is_some() {
+            let pc = (self.context.unwrap_or(0) >> 32) as u32;
+            if SystemMemory::is_flash(pc, 2) && self.memory.single_instruction_translation(pc) {
+                // Retrying the reference block fetches uncached code again.
+                // The transaction log still protects completed data accesses.
+                self.fetch_log.clear();
+            }
+        }
+        self.stall(ns)
+    }
+    pub(super) fn set_reference_timing(&mut self, enabled: bool) {
         if !enabled {
             if let Some((_, rate)) = self.pending_core_rate.take() {
                 self.apply_core_rate(rate);
@@ -1129,7 +1174,7 @@ impl Seed {
                             self.memory.read_cpu(a, w)
                         }
                     }
-                    Ok(ns) => return Err(self.stall(ns)),
+                    Ok(ns) => return Err(self.stall_data_access(ns)),
                     Err(e) => Err(e),
                 }
             } else if self.context.is_some() {
@@ -1244,7 +1289,7 @@ impl Seed {
             return Err(Error::new("Renode DMA service requires the timed runtime"));
         }
         self.dma_service = service;
-        self.last_dma_poll = self.now / RENODE_DMA_POLL_NS;
+        self.last_dma_poll = self.now / RENODE_PERIPHERAL_POLL_NS;
         Ok(())
     }
     fn pump_dma(&mut self) -> Result<(), &'static str> {
@@ -1254,7 +1299,7 @@ impl Seed {
         let service_bus = match self.dma_service {
             DmaService::Bus => true,
             DmaService::Renode => {
-                let poll = self.now / RENODE_DMA_POLL_NS;
+                let poll = self.now / RENODE_PERIPHERAL_POLL_NS;
                 poll != std::mem::replace(&mut self.last_dma_poll, poll)
             }
         };
@@ -2003,6 +2048,25 @@ mod fetch_word_tests {
         assert_eq!(completed(&device), first + 1);
     }
     #[test]
+    fn reference_data_retry_refetches_flash_and_replays_completed_reads() {
+        let pc = 0x08000000;
+        for reference in [false, true] {
+            let mut device = device(pc);
+            device.0.borrow_mut().set_reference_timing(reference);
+            let sp = 0x2001f000;
+            let mut cycles = 0;
+            device.begin_instruction(pc, sp, false);
+            assert_eq!(fetch(&device, pc, pc, &mut cycles), 0xf3af);
+            assert_eq!(device.read32_at(0x2000_0000, cycles).unwrap().0, 0);
+            assert!(device.read32_at(0x2400_0000, cycles).is_err());
+            let seed = device.0.borrow();
+            let (data, instructions) = &seed.replay[&(u64::from(pc) << 32 | u64::from(sp))];
+            assert_eq!(data.len(), 1);
+            assert_eq!(data[0].address, 0x2000_0000);
+            assert_eq!(instructions.is_empty(), reference);
+        }
+    }
+    #[test]
     fn thumb32_crossing_a_service_line_keeps_the_second_transaction() {
         let pc = 0x0800001e;
         let device = device(pc);
@@ -2027,7 +2091,7 @@ mod clock_deadline_tests {
     #[test]
     fn reference_core_clock_switch_waits_for_the_next_quantum() {
         let mut seed = Seed::new(Board::Rev5).unwrap();
-        seed.set_reference_cpu_timing(true);
+        seed.set_reference_timing(true);
         seed.synchronize(32).unwrap();
         assert_eq!(seed.now, 500);
         seed.host_write(0x58024400, 4, 1 | (2 << 3)).unwrap(); // HSI / 4.

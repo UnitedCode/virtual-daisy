@@ -297,7 +297,7 @@ impl Machine {
         self.set_instruction_pacing(profile.instruction_pacing())?;
         self.set_dma_service(profile.dma_service())?;
         let mut seed = self.seed.borrow_mut();
-        seed.set_reference_cpu_timing(profile == TimingProfile::Renode);
+        seed.set_reference_timing(profile == TimingProfile::Renode);
         Ok(())
     }
     fn service(&mut self) -> Result<(), Error> {

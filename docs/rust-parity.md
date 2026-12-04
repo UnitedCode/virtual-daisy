@@ -1485,6 +1485,16 @@ captures one extra frame on each board. At 200 ms, Rev4 matches the
 full 9,508-frame capture. Rev5 still matches all 3,241 frames at 80 ms
 and all 9,023 shared frames at 200 ms.
 
+In v0.2.96 the profile retries uncached flash fetches after data waits
+and polls the SAI clock on the same 1 µs grid as Renode. The original
+Synthphone input now passes `compare_audio --require-identical` on all
+three boards at 80 ms and 200 ms. The captures contain 3,241 and 9,023
+stereo frames on Rev5, and 3,725 and 9,508 on Rev4 and Rev7.
+
+The first SAI frame remains 1 µs early on Rev5 and 2 µs early on Rev4
+and Rev7. An alternate stereo stimulus matches the complete 80 ms Rev5
+capture. Rev4 still differs starting at frame 2,763 with that stimulus.
+
 ### TIM2 compare toggle (v0.2.83)
 
 In toggle mode, TIM2 reverses the channel output on each compare match. AF1
