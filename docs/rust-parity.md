@@ -1533,6 +1533,10 @@ does. It publishes progress at the corresponding clock and interrupt
 boundaries. The CLI also drains RTT when the ELF exposes the control
 block, as the reference runner does.
 
+Guest `SYSRESETREQ` takes effect at the next scheduler boundary. The
+20 ms loopback capture after a guest reset matches all 1,244 frame
+samples and both frame service timestamps.
+
 The frozen Rev5 Synthphone ELF was run on all three board profiles.
 Both stereo inputs match the entire PCM stream and the first and last
 frame service timestamps. The 50 ms Rev4 boundary check also passes.

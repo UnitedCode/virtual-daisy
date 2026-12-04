@@ -111,7 +111,7 @@ pub struct Seed {
     pub(super) audio_frame_span_ns: Option<(u64, u64)>,
     captured: Vec<[f32; 2]>,
     serial_output: Vec<(u64, u8)>,
-    pub(super) reset_requested: bool,
+    reset_at: Option<u64>,
     pub(super) input: super::input::Input,
     pub(super) error: Option<String>,
     pub(super) waiting: bool,
@@ -197,7 +197,7 @@ impl Seed {
             audio_frame_span_ns: None,
             captured: Vec::new(),
             serial_output: Vec::new(),
-            reset_requested: false,
+            reset_at: None,
             input: super::input::Input::default(),
             error: None,
             waiting: false,
@@ -273,6 +273,9 @@ impl Seed {
     fn sync_memory(&mut self) -> Result<(), &'static str> {
         crate::synchronize_memory(&mut self.memory, &self.clock, &mut self.fmc, self.now)
     }
+    pub(super) fn reset_due(&self) -> bool {
+        self.reset_at.is_some_and(|deadline| self.now >= deadline)
+    }
     pub(super) fn reset_board(&mut self) -> Result<(), Error> {
         self.preserve_audio_capture();
         self.serial_output.extend(self.serial.reset(self.now));
@@ -307,7 +310,7 @@ impl Seed {
         self.return_wait = false;
         self.waiting = false;
         self.wait_ns = 0;
-        self.reset_requested = false;
+        self.reset_at = None;
         self.pending_core_rate = None;
         self.publish_after_retirement = false;
         self.reference_flash = ReferenceFlash::default();
@@ -581,6 +584,9 @@ impl Seed {
             ns = ns.min(t);
         }
         if let Some((deadline, _)) = self.pending_core_rate {
+            ns = ns.min(deadline.saturating_sub(self.now).max(1));
+        }
+        if let Some(deadline) = self.reset_at {
             ns = ns.min(deadline.saturating_sub(self.now).max(1));
         }
         // The SAI deadline is read without mutating FIFO state.
@@ -1953,7 +1959,16 @@ impl Bus for Device {
             if v & 3 != 0 {
                 Err("AIRCR debug-only reset/active-clear requests are unsupported")
             } else {
-                s.reset_requested = v & 4 != 0;
+                if v & 4 != 0 && s.reset_at.is_none() {
+                    let delay = if s.last_reported_cpu_time.is_some() {
+                        // Renode queues SYSRESETREQ for its next synchronized
+                        // scheduler state, after peripherals finish this interval.
+                        RENODE_CPU_QUANTUM_NS - s.now % RENODE_CPU_QUANTUM_NS
+                    } else {
+                        0
+                    };
+                    s.reset_at = Some(s.now.saturating_add(delay));
+                }
                 Ok(())
             }
         } else if a == 0xe000edfc {

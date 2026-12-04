@@ -47,6 +47,22 @@ fn renode_systick_reloads_when_it_reaches_the_programmed_limit() {
 }
 
 #[test]
+fn renode_system_reset_waits_for_the_next_scheduler_boundary() {
+    let mut code = firmware();
+    code[0x80..0x84].copy_from_slice(&[0x30, 0xbf, 0xfe, 0xe7]); // WFI; b .
+    let mut machine = Machine::from_binary(Board::Rev5, &code).unwrap();
+    machine.set_timing_profile(TimingProfile::Renode).unwrap();
+    machine.run_until(500, 500).unwrap();
+    machine.write32(0xe000_ed0c, 0x05fa_0004).unwrap();
+    machine.run_until(984, 500).unwrap();
+    assert_eq!(machine.resets(), 0);
+    machine.run_until(1_000, 500).unwrap();
+    machine.step().unwrap();
+    assert_eq!(machine.resets(), 1);
+    assert_eq!(machine.time_ns(), 1_000);
+}
+
+#[test]
 fn renode_dma_service_finishes_each_bus_leg_on_its_poll() {
     const DMA1: u32 = 0x4002_0000;
     const SOURCE: u32 = 0x3000_0000;
