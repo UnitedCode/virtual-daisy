@@ -1419,9 +1419,13 @@ Two ring-buffer handoffs explain where the first differences arise.
 
 From entry into the first FFT handler to its interrupt-mask write, Rust takes
 77.500 µs longer. Its retired-instruction counter advances 34,039 more times
-and it records 6.510 µs more bus wait. Over the DSP call alone, the count
-difference drops from 33,169 to 872 when a private control masks interrupts.
-The control changes interrupt delivery and is only used to diagnose timing.
+and it records 6.510 µs more bus wait. Over the DSP call alone, both hosts
+retire exactly 813,819 instructions with interrupts masked and produce
+identical buffers. Their elapsed times are 1,720.929 µs in Rust and
+1,719.015 µs in Renode. An earlier control left Rust's cached execution
+priority unchanged when it set PRIMASK, allowing one 872-instruction
+transmit interrupt. The corrected probe updates the priority and checks
+the interrupt trace.
 
 TIM2 starts 22.976 µs later in Rust. Two of its interrupts preempt this FFT
 call in Rust, compared with one in Renode. Renode services its next TIM2
@@ -1438,6 +1442,13 @@ In a private control, delaying the second TIM2 interrupt and the transmit
 interrupt moved the first FFT write to the same output slot as Renode.
 The 80 ms error fell to 0.000270043 RMS. The strict comparison still failed.
 The release leaves interrupt delivery under firmware and peripheral control.
+
+The reference runner polls its DMA transfers on a 1 µs clock. In a private
+control, applying that cadence to the Rust DMA service reduced the 80 ms
+RMS error from 0.007931755 to 0.003020816. The first mismatch was still at
+frame 971. Polling on a 0.5 µs clock gave a similar result. Advancing the
+start of TIM2 by the measured 3.4 µs relative to SAI left the waveform
+unchanged in the 1 µs DMA control.
 
 ### TIM2 compare toggle (v0.2.83)
 
