@@ -253,7 +253,8 @@ virtual-daisy emulate --board rev5 --elf firmware.elf --out results/rust \
 ```
 
 The profile uses one cycle per instruction, Renode's CPU bus-wait
-schedule and a 1 µs DMA poll. Each setting is recorded in `report.txt`.
+schedule and a 1 µs DMA poll. Guest CPU clock changes take effect at
+the end of the current CPU interval. Each setting is recorded in `report.txt`.
 `--instruction-pacing` and `--dma-service` override the profile's defaults
 when supplied. SDK runners can call
 `machine.set_timing_profile(TimingProfile::Renode)?` before starting the guest.

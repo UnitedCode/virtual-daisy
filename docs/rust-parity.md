@@ -1463,6 +1463,7 @@ interrupts and DMA buffers.
 `emulate --timing renode` keeps the reference's whole-cycle bus waits
 across peripheral ticks. A flash fetch can use the time since the last
 CPU progress report when the flash port was idle. DMA polls every 1 µs.
+These captures used v0.2.94.
 
 | Board | Window | Rust frames | Renode frames | First differing frame | Shared sample RMS error |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -1476,6 +1477,13 @@ passes the full 80 ms bit-for-bit check. In the 200 ms run, all 9,023
 shared frames match. The Rust serial clock starts about 11 µs earlier
 and emits an extra frame before the capture ends. The normal firmware
 ran on both hosts with no replayed ring data or forced interrupts.
+
+In v0.2.95, the profile also keeps the old CPU rate through the current
+1 µs scheduler interval when firmware switches clocks. This gives Rev4
+and Rev7 bit-exact PCM across all 3,725 shared frames at 80 ms. Rust
+captures one extra frame on each board. At 200 ms, Rev4 matches the
+full 9,508-frame capture. Rev5 still matches all 3,241 frames at 80 ms
+and all 9,023 shared frames at 200 ms.
 
 ### TIM2 compare toggle (v0.2.83)
 
