@@ -390,18 +390,33 @@ impl Seed {
         self.fraction += u128::from(delta) * u128::from(self.rate.denominator) * 1_000_000_000;
         let ns = self.fraction / u128::from(self.rate.numerator);
         self.fraction %= u128::from(self.rate.numerator);
-        self.now = self
+        let end = self
             .now
             .checked_add(ns as u64)
             .ok_or("board time overflow")?;
+        if self.dma_service == DmaService::Renode {
+            // The peripheral clock can fire between two core clock edges.
+            // Timestamp the bus beat at the poll, before advancing to the
+            // next instruction or sampling the CPU's interrupt lines.
+            let mut until_poll = RENODE_DMA_POLL_NS - self.now % RENODE_DMA_POLL_NS;
+            while end - self.now > until_poll {
+                self.advance_peripherals(self.now + until_poll)?;
+                until_poll = RENODE_DMA_POLL_NS;
+            }
+        }
+        self.advance_peripherals(end)
+    }
+    fn advance_peripherals(&mut self, end: u64) -> Result<(), Error> {
+        let ns = end - self.now;
+        self.now = end;
         if !self.functional {
             self.sync_memory()?;
         }
         self.serial.advance(self.now);
         let timer_rate = self.timer_rate()?;
-        self.timer.advance(ns as u64, timer_rate);
+        self.timer.advance(ns, timer_rate);
         self.sync_timer_pins()?;
-        self.advance_adc(ns as u64)?;
+        self.advance_adc(ns)?;
         let qrate = self.clock.qspi_clock()?;
         self.peripherals
             .get_mut(&0x52005000)
@@ -409,7 +424,7 @@ impl Seed {
             .1
             .advance_qspi(self.now, qrate)?;
         let (cr, frame) = self.audio_clock_registers()?;
-        let count = self.clock.audio_clock(cr, frame, ns as u64)?;
+        let count = self.clock.audio_clock(cr, frame, ns)?;
         self.next_audio = self.clock.next_audio_ns(cr, frame)?.map(|ns| self.now + ns);
         if count > 0 {
             let mclk = self.clock.clocks().sai_mclk(cr, frame)?;
@@ -1934,6 +1949,31 @@ mod fetch_word_tests {
 #[cfg(test)]
 mod clock_deadline_tests {
     use super::*;
+    #[test]
+    fn dma_poll_is_serviced_between_core_clock_edges() {
+        let mut seed = Seed::new(Board::Rev5).unwrap();
+        seed.set_dma_service(DmaService::Renode).unwrap();
+        seed.rate = Rate::new(62_500_000, 1);
+        seed.beats[0] = Some(Beat {
+            source: 0x2400_0000,
+            destination: 0x2400_0004,
+            ticket: None,
+            word: None,
+        });
+
+        seed.synchronize(62).unwrap();
+        assert_eq!(seed.now, 992);
+        assert!(seed.beats[0].unwrap().ticket.is_none());
+        seed.synchronize(63).unwrap();
+        assert_eq!(seed.now, 1008);
+        let ticket = seed.beats[0].unwrap().ticket.unwrap();
+
+        // The SRAM read takes 16 ns. A 1,000 ns submission is ready by
+        // 1,016 ns, before the next CPU clock edge at 1,024 ns.
+        seed.memory.advance_time(1020).unwrap();
+        assert!(seed.memory.dma_ready(ticket));
+    }
+
     #[test]
     fn switching_the_rcc_core_rate_preserves_the_reported_nanosecond_phase() {
         let mut seed = Seed::new(Board::Rev5).unwrap();

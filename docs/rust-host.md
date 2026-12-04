@@ -246,7 +246,8 @@ contribution to a discrepancy. See the [production example](rust-parity.md#instr
 ### Compare DMA service timing
 
 For comparisons with Renode, add `--dma-service renode` to poll DMA bus
-transfers every 1 µs. By default, `--dma-service bus` services each leg as
+transfers on a 1 µs clock, including polls between CPU cycles. By default,
+`--dma-service bus` services each leg as
 soon as the modeled bus makes it ready. The CLI records the policy in
 `report.txt`. In an SDK runner, use
 `machine.set_dma_service(DmaService::Renode)?`.

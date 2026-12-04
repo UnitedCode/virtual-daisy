@@ -1411,13 +1411,13 @@ Two ring-buffer handoffs explain where the first differences arise.
   serial sequence, but the interrupt reads a different frame from DMA.
   Substituting just that input word in a private control made all 2,890
   traced writes agree and cut the 80 ms RMS error to 0.004479102.
-- **Output.** The first FFT call receives the same 1,024 floats and produces
-  the same 1,024 floats in both hosts. In Rust the TX interrupt clears six
-  output ring slots before the FFT begins writing the block. In Renode
-  the FFT begins writing before that TX interrupt. The block begins six
-  slots later in Rust.
+- **Output.** The third FFT call, around 31 ms, receives the same 1,024
+  floats and produces the same 1,024 floats in the original comparison.
+  In Rust the TX interrupt clears six output-ring slots before the FFT
+  begins writing the block. In Renode the FFT begins writing before that
+  TX interrupt. The block begins six slots later in Rust.
 
-From entry into the first FFT handler to its interrupt-mask write, Rust takes
+From entry into that FFT handler to its interrupt-mask write, Rust takes
 77.500 µs longer. Its retired-instruction counter advances 34,039 more times
 and it records 6.510 µs more bus wait. Over the DSP call alone, both hosts
 retire exactly 813,819 instructions with interrupts masked and produce
@@ -1439,7 +1439,7 @@ Rust frames against 3,725 Renode frames at 80 ms. Their first sample difference
 is frame 973, with 0.002786734 RMS error across shared samples.
 
 In a private control, delaying the second TIM2 interrupt and the transmit
-interrupt moved the first FFT write to the same output slot as Renode.
+interrupt moved the third FFT's first write to the same output slot as Renode.
 The 80 ms error fell to 0.000270043 RMS. The strict comparison still failed.
 The release leaves interrupt delivery under firmware and peripheral control.
 
@@ -1449,6 +1449,14 @@ RMS error from 0.007931755 to 0.003020816. The first mismatch was still at
 frame 971. Polling on a 0.5 µs clock gave a similar result. Advancing the
 start of TIM2 by the measured 3.4 µs relative to SAI left the waveform
 unchanged in the 1 µs DMA control.
+
+An 80 ms timing control matches the reference frame count and output-ring
+position for each FFT. With two input-ring writes replayed from Renode,
+all 3,241 stereo frames match bit for bit. One of the writes changes the
+third FFT's input. Later FFT calls can produce different output with
+identical input blocks because they retain state from earlier calls.
+The production captures above measure the gap with firmware-controlled
+interrupts and DMA buffers.
 
 ### TIM2 compare toggle (v0.2.83)
 
