@@ -21,6 +21,33 @@ fn actual_arm_loads_and_stores_complete_through_the_shared_memory_path() {
 }
 
 #[test]
+fn stm32h750_identity_and_rng_are_available_to_board_startup() {
+    const IDCODE: u32 = 0x5c00_1000;
+    const AHB2ENR: u32 = 0x5802_44dc;
+    const AHB2RSTR: u32 = 0x5802_4484;
+    const RNG: u32 = 0x4802_1800;
+    const RNG_GATE: u32 = 1 << 6;
+    const RNG_ENABLE: u32 = 1 << 2;
+    let mut machine = Machine::from_binary(Board::Rev5, &firmware()).unwrap();
+    assert_eq!(machine.read32(IDCODE).unwrap(), 0x2003_0450);
+    assert!(machine.write32(IDCODE, 0).is_err());
+    machine.write32(RNG, RNG_ENABLE).unwrap();
+    assert_eq!(machine.read32(RNG + 4).unwrap(), 0);
+    machine.write32(AHB2ENR, RNG_GATE).unwrap();
+    assert_eq!(machine.read32(RNG).unwrap(), 0);
+    assert_eq!(machine.read32(RNG + 4).unwrap(), 0);
+    machine.write32(RNG, RNG_ENABLE).unwrap();
+    assert_eq!(machine.read32(RNG + 4).unwrap(), 1);
+    let first = machine.read32(RNG + 8).unwrap();
+    assert_ne!(first, machine.read32(RNG + 8).unwrap());
+    machine.write32(AHB2RSTR, RNG_GATE).unwrap();
+    machine.write32(AHB2RSTR, 0).unwrap();
+    assert_eq!(machine.read32(RNG).unwrap(), 0);
+    machine.write32(RNG, RNG_ENABLE).unwrap();
+    assert_eq!(machine.read32(RNG + 8).unwrap(), first);
+}
+
+#[test]
 fn renode_systick_reloads_when_it_reaches_the_programmed_limit() {
     const CSR: u32 = 0xe000_e010;
     const RVR: u32 = CSR + 4;
@@ -465,12 +492,12 @@ fn i2c_reload_keeps_a_single_carrier_write_and_busy_until_stop() {
     assert_eq!(m.read32(ISR).unwrap() & FLAGS, STOPF);
     assert_eq!(writes.borrow().len(), 1);
 
+    m.write32(TXDR, 0xaa).unwrap(); // HAL can preload the first byte before START.
+    assert_eq!(m.read32(ISR).unwrap() & 1, 0);
+    m.write32(ICR, STOPF).unwrap();
     m.write32(CR2, (0x3d << 1) | START | (1 << 16) | AUTOEND)
         .unwrap();
-    assert_eq!(m.read32(ISR).unwrap() & FLAGS, BUSY | TXIS | STOPF);
-    m.write32(ICR, STOPF).unwrap();
-    m.write32(TXDR, 0xaa).unwrap();
-    assert_eq!(m.read32(ISR).unwrap() & FLAGS, STOPF);
+    assert_eq!(m.read32(ISR).unwrap() & (FLAGS | 1), STOPF | 1);
     assert_eq!(writes.borrow()[1], (1, 0x3d, vec![0xaa]));
 }
 

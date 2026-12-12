@@ -9,7 +9,6 @@ cycle-for-cycle equivalence has not been established.**
 
 ## Current checkpoint
 
-The Rust host boots the production Synthphone ELF on all three board profiles.
 Twenty-two ARM tests pass with fresh Renode probe data in CI. Independent
 QEMU fixtures check CPU behavior including
 [interrupt masks and supervisor calls](#interrupt-masks-and-supervisor-calls-v0242).
@@ -32,29 +31,9 @@ zero CPU and FIFO errors on each board.
 The Rev5 [TX-interrupt loopback](#dma-bus-leg-handoff-v0248) also matches
 all 4,997 frames across both runners.
 
-**Production audio** still differs. In the latest Rev5 comparison with
-[one-cycle pacing](#rev5-production-waveform), the Rust host emits 9,022
-frames in 200 ms and Renode emits 9,023. Both runners report zero SAI FIFO
-errors. The first sample difference is at frame 971, channel 0. The first
-FFT block matches bit for bit before firmware writes it to the output ring.
+## Comparison coverage
 
-**Keyboard MIDI** matches all 93 bytes in their original checkpoint windows in
-the 350 ms Rev7 replay with
-[one-cycle pacing and immediate ADC timing](rust-host.md#replay-keyboard-keyboard).
-Scan counts and the 813-byte RTT log also match. Byte completion times differ
-by up to 29.628 µs.
-
-**Still open:** production waveform alignment and instruction/pipeline timing.
-Physical audio, converter filters, electrical behavior and complete carrier UI
-behavior need device validation. The historical checks below retain their
-original firmware, stimulus and version context.
-
-## Comparison coverage, updated 23 November 2026
-
-Consumer firmware attachment exposed two additional missing paths. Keyboard
-Keyboard's unchanged main ELF reaches `UQADD16`/`UQSUB16` in its drift clamp;
-Synthphone's unchanged MIDI receiver uses byte reads of USART1 RDR. The Rust
-host now executes the two saturating halfword operations and accepts byte and
+The CPU implements `UQADD16` and `UQSUB16`. USART1 accepts byte and
 halfword RDR/TDR accesses at their exact data-register addresses. Narrow control
 register accesses remain outside the implemented contract.
 
@@ -62,7 +41,7 @@ register accesses remain outside the implemented contract.
 results and unchanged NZCVQ/GE flags. `tests/rust_machine.rs` runs actual ARM
 LDRB/LDRH/STRB/STRH instructions, checks receive consumption and verifies two
 transmitted bytes remain 320 us apart at 31,250 baud. These tests establish the
-emulator paths; complete device acceptance belongs to the project circuit labs.
+emulator paths.
 Sources: [Arm instruction guide, UQADD16/UQSUB16](https://documentation-service.arm.com/static/5e7b6a6216d2907d594035c4),
 [ST RM0433 USART registers](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743-753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf).
 
@@ -151,62 +130,10 @@ The first two follow ST's [PM0253 programming manual, Rev6](https://www.st.com/r
 ICSR Table53 and FPCCR Table96. The NVIC clear-register reads use the same
 positive enabled/pending bits as the set-register reads; writing zero has no effect.
 
-## Real firmware check
+## Floating-point coverage
 
-The frozen Synthphone ELF has SHA256
-`6282df022fa18ec4f9ce22ab33bc3f4c2a66e82df7a9a4ac89d7d52464866ec6`.
-Each run executes 200 virtual ms with the same 220 Hz, 0.15-amplitude recording
-at 48,014 Hz, interpolated onto the derived serial clock. The display carrier
-acknowledges I²C address `0x3c`; it does not validate OLED pixels or the complete UI.
-
-| Board | Rust frames | Renode frames | First signal frame, Rust / Renode | Unshifted sample RMS error |
-| --- | ---: | ---: | ---: | ---: |
-| Rev4 | 9,497 | 9,515 | 536 / 487 | 0.109911 |
-| Rev5 | 9,011 | 9,032 | 537 / 478 | 0.129409 |
-| Rev7 | 9,497 | 9,515 | 536 / 487 | 0.109911 |
-
-All six runs report zero CPU faults and zero SAI FIFO overruns/underruns.
-Both Rust output channels stay finite and within full scale. The final 4,096
-samples have RMS above 0.005 and no silent 256-sample block.
-**These checks pass; the waveforms do not match at the same serial-frame index.**
-Frame counts include startup, rather than discarding the differing beginning.
-
-Two reference corrections matter for interpreting this result:
-
-- Renode now follows the modeled RCC core clock, starting at 64 MHz, rather than
-  running at a fixed 480 MIPS. This changed the Rev5 100 ms count from 4,731 to
-  4,728 frames, explaining only three frames of the original gap.
-- Its NVIC adapter now honors SysTick's selectable core/8 source. The upstream
-  model forced CLKSOURCE high, ignoring this firmware's external-clock request.
-  At 200 ms, correcting that changed Rev5 from 9,547 to 9,032 frames and reduced
-  the Rust/reference startup gap from 536 to 21 frames. An independent ARM clock
-  test and an old-model negative control guard the correction.
-
-A separate, unshipped diagnostic forced ordinary Rust instruction retirement to
-one cycle while retaining bus waits and exception costs. With the same Rev5 ELF
-and input, the unshifted RMS error fell from 0.129409 to 0.007027; the first signal
-moved from frame 537 to 488, versus reference frame 478. This establishes that
-instruction pacing materially affects this comparison. It does not explain every
-remaining difference or validate a one-cycle Cortex-M7 model. Production retains
-its instruction costs. Neither backend models the full M7 pipeline.
-
-No microphone, audio playback or physical device was used. Audio quality,
-complete UI behavior and physical-device timing remain unverified.
-
-### Newer compiler's fractional-clock regression
-
-The current production ELF, built with Rust 1.100, has SHA256
-`dcb44da90f428f7b7cd611acc1933e62771ff84e8622b21034ae48a8fa3f10ca`.
-Its float-to-integer casts use FPv5 `VMAXNM`/`VMINNM`. Version 0.2.1 lacked
-these instructions, and an incorrect generic MCR2 decode mask silently accepted
-them as no-ops. That made the PLL fractional numerator zero: Rust reported
-48,160.173 Hz while Renode programmed FRACN=827 and reported 48,187.487 Hz.
-
-Version 0.2.2 implements both precisions and corrects the decode mask. The same
-unmodified ELF now writes `PLL3FRACR=0x19d8` and derives exactly
-`3256703125/67584` Hz on Rust, matching the reference. The earlier Rust 1.97.1
-firmware comparisons above remain valid; their cast sequence did not use the
-missing instructions.
+Version 0.2.2 implements FPv5 `VMAXNM` and `VMINNM` in both precisions,
+including a corrected generic MCR2 decode mask.
 
 An independent QEMU Cortex-M7 program supplies 7,296 bit-exact min/max result
 and FPSCR records, including signaling/quiet NaNs, both zeros, denormals,
@@ -223,9 +150,7 @@ feature profile, and use deterministic ordering. Normal Rust builds emit an
 The existing nonfused VMLA/VMLS/VNMLS/VNMLA implementation passes another
 49,152 independent QEMU result/FPSCR records. Both precisions, all rounding and
 flush/NaN controls, clear/sticky flags and both execution paths are covered with
-native arithmetic on/off. These instructions are present in the production
-firmware. The audit found no arithmetic mismatch in this corpus; it does not
-explain the remaining waveform difference.
+native arithmetic on/off.
 
 ### Precision conversions
 
@@ -242,49 +167,6 @@ double-precision arithmetic and FPv5-only selection/rounding instructions must
 decode as undefined in the corresponding profiles; the tests keep positive
 expectations where supported. The FPv4 scope follows
 [ST PM0214, floating-point instruction table](https://www.st.com/resource/en/programming_manual/DM00046982-.pdf).
-
-### Matched current-firmware audio
-
-A separate one-second Rev5 comparison uses that same Rust 1.100 ELF and the
-exact `tone.f32le` input retained by the [successful reference CI job](https://github.com/UnitedCode/synth-phone-e-v2-rust/actions/runs/45105129094/job/137464538550):
-224.492958 Hz at amplitude 0.2, timestamped at 48,014 Hz. Both hosts interpolate
-that serial input onto the derived SAI clock. Rust uses v0.2.3's default timed
-runtime with an explicit display-address sink. The reference job uses v0.2.2;
-v0.2.3 changes only its host watchdog, not the shared models.
-
-| Observation | Rust | Renode |
-| --- | --- | --- |
-| Output frames, including startup | 47,562 | 47,582 |
-| First frame above 1e-7 | 518 | 483 |
-| Derived sample clock | `3256703125/67584` Hz | `3256703125/67584` Hz |
-
-Both complete without CPU fault flags or SAI FIFO errors. The stereo float32
-comparison over 47,562 overlapping frames still has **0.165762603 unshifted RMS
-error** and 0.271650553 peak absolute error on normalized samples. Skipping the
-first 10,000 frames leaves 0.168667254 RMS error; discarding startup does not make
-the waveforms match.
-
-The first 4,096-frame diagnostic window reaches 0.021187815 channel-0 RMS error
-with a -256-frame right offset. A later window reaches 0.018752754 at +1,494
-frames. These short-window searches do not establish a unique delay for a
-periodic tone or explain every difference. They are not parity passes. The clock
-regression is fixed; exact DSP output and instruction/interrupt pacing still need
-further comparison.
-
-A second unshipped one-cycle diagnostic used this exact newer ELF and input.
-It produced 47,565 frames, onset at frame 487, and 0.019424766 unshifted RMS
-error (0.054696441 peak). Fault and FIFO flags remained clear. This independently
-confirms a material pacing contribution for the current firmware. Production
-retains its instruction costs; the diagnostic is not a calibrated M7 model or
-a waveform parity pass.
-
-The later fractional-progress reference adapter removes whole-cycle grouping
-without fitting the waveform. A 200 ms nonperiodic-input comparison still has
-9,012 Rust frames versus 9,037 reference frames, with onset at 1,794 versus 1,746.
-Unshifted RMS error is 0.180121244 (peak 0.385588408). The first 4,096-frame
-constant-offset diagnostic reaches 0.013076096 channel-0 RMS at -48 frames.
-Neither this accounting correction nor an offset search establishes waveform
-parity. The exact same firmware/input is retained for the next pacing comparison.
 
 ### FPv5 rounding and integer conversions
 
@@ -466,39 +348,6 @@ The width gate rejects the old capture. Absolute counts still differ: Rust
 advances stalled CPUs in whole cycles, while the reference uses fractional MIPS
 progress. This checks the declared service model, not M7 pipeline latency.
 
-With the same production ELF and nonperiodic input, the first serial-frame gap
-is now 103,637 ns, down from 504,872 ns. At 200 ms Rust produces 9,018 frames and
-the reference 9,023, compared with 9,012 and 9,037 before these changes. First
-frame edges are 12,860,390 ns and 12,756,753 ns respectively.
-
-Waveform parity remains open. Unshifted RMS difference is 0.180187767, compared
-with 0.180121244 before the fetch changes. The signal onset still differs by
-about 49 frames at a 0.000001 threshold. Closer startup clocks do not establish
-matching audio processing or physical-device behavior.
-
-### Earlier measurements
-
-The same unchanged production ELF and nonperiodic recording were rerun with
-clock observations enabled on 23 November 2026. The native, reference and private
-pacing-control WAVs each remain byte-identical to their earlier captures.
-
-| Host | First running interval, ns | First serial-frame edge, ns | Frames at 200 ms |
-| --- | ---: | ---: | ---: |
-| Rust, normal instruction costs | 12,963,872 | 12,984,625 | 9,012 |
-| Pinned reference | 12,459,000 | 12,479,753 | 9,037 |
-| Private one-cycle retirement control | 12,915,474 | 12,936,227 | 9,015 |
-
-The ordinary Rust first-frame edge is 504,872 ns later than the reference. The
-private control still starts 456,474 ns later. This separates startup clock
-activation from the later signal-processing delay; changing instruction costs
-alone does not remove the startup gap. The control is not shipped.
-
-The timestamps describe the rational clock model since its last reset. They are
-not a trace of the enable-register write or calibrated silicon startup time.
-The reference observes configuration on one-microsecond ticks; native execution
-advances at instruction and bus-service boundaries. A native instruction ended
-this run at 200,000,003 ns, three ns beyond the requested boundary.
-
 ## Supported scope and remaining limits
 
 | Area | Current scope |
@@ -507,6 +356,7 @@ this run at 200,000,003 ns, three ns beyond the requested boundary.
 | CPU timing | Interpreter cycle counts and coupled functional bus service. No calibrated M7 pipeline, dual issue, speculation, store-buffer overlap or exception-entry latency. Startup frame counts and arbitrary timed interrupt PCs can differ. |
 | CPU instruction coverage | Thumb interpreter with the tested DSP/FPv5 cases above, including half-storage and fixed-point conversions. Complete ISA coverage has not been established. |
 | SysTick silicon scope | Selectable core and core/8 clocks, matching revision V. Earlier revision-Y behavior without the /8 divider is not a selectable silicon profile; see [ES0392](https://www.st.com/resource/en/errata_sheet/es0392-stm32h747xibixg-device-errata-stmicroelectronics.pdf), SysTick external-clock erratum. Board codec revisions do not identify the die revision. |
+| STM32 identification and RNG | DBGMCU reports a revision-V STM32H750. Polling the RNG returns repeatable pseudorandom words. Hardware entropy, random-ready intervals and RNG interrupts are outside the model. |
 | Audio | Stereo serial PCM, codec routing/power/mute and validated clocks. Exact rational rate is recorded. Converter analog noise, clipping curves and complete filter coefficients/rounding are not modeled. |
 | Memory | Populated H750 memories, shared cache/fabric, FMC SDRAM, internal flash and external IS25LP064A controller/chip models. Retention, electrical signal integrity and physical contention timing are unverified. |
 | General peripherals | GPIO A–K with EXTI lines 0–15, DMA1 word transfers for SAI and explicit requests, USART1 eight data bits with selectable baud and stop bits, TIM2 edge-aligned counting with update and compare IRQs, PWM, latched compare levels and toggle output, blocking seven-bit I²C1/2 master reads and writes, and finite software ADC1/2 regular sequences. Other modes and peripherals require models. |
@@ -557,32 +407,6 @@ cargo test --locked --test rust_probes
 Use the reference runner's `probe` command for those captures, then set
 `VIRTUAL_DAISY_REFERENCE` for both `arm_guests` and `rust_probes`. A `cpu`-only
 reference directory does not contain the legacy memory/storage captures.
-
-An optional Synthphone consumer check feeds deterministic serial PCM on Rev4,
-Rev5 and Rev7 and checks both output channels, fault flags and FIFO status:
-
-```sh
-VIRTUAL_DAISY_FIRMWARE=/path/to/synthphone.elf \
-VIRTUAL_DAISY_AUDIO_OUT=/path/to/new-capture-directory \
-  cargo test --release --locked --test firmware_audio -- --ignored --nocapture
-```
-
-The output directory is optional and must be new. When provided, it retains the
-ELF/hash, input WAV, each board's output WAV and memory/status reports. This uses
-an explicit I2C display sink; it does not inspect pixels or open host audio.
-The test is ignored in ordinary CI because the firmware belongs to its consumer
-project. It is a finite capture, not a real-time host-performance test.
-Set `VIRTUAL_DAISY_AUDIO_BOARD=rev5` to check just one supported board.
-Set `VIRTUAL_DAISY_EXPECTED_AUDIO_HZ` to an independently established firmware
-rate to require agreement within one ppm. Captures retain PLL3 register values
-alongside the derived rate; a broad 47–49 kHz check alone misses this regression.
-
-The recording is timestamped at 48,014 Hz. Both backends interpolate onto the
-derived SAI clock; the Rust `input_at_rate` queue is checked sample-for-sample
-against the original reference interpolator, including fractional clocks,
-stereo data, empty input and chunked refills. `input` still means one queued
-serial frame per SAI frame. Treating these two input modes as interchangeable
-would introduce a pitch/phase difference before the firmware processes anything.
 
 Compare saved stereo float32 WAVs without playing audio:
 
@@ -1082,12 +906,6 @@ in 80 ms. This fixture checks service ordering within the models. Firmware
 that reads a receive ring from a transmit interrupt can still observe an
 older word if the receive transfer is pending.
 
-The unchanged Synthphone ELF produces 3,241 Renode frames in 80 ms before
-and after this change. The clean comparison between those versions has
-0.004943 RMS error. Rust produces 3,238 frames and still differs from the new
-reference by 0.071121 RMS on the overlap. Earlier 200 ms traces matched all
-overlapping receive DMA words while transmit words differed.
-
 ### Reference capture provenance (v0.2.49)
 
 The reference runner loads its run-local model copy instead of the shared
@@ -1103,12 +921,8 @@ register values for debugging.
 ### Instruction pacing control (v0.2.50)
 
 The timed Rust host can run with one retirement cycle per instruction.
-For the 80 ms Rev5 production check, the ordinary run differs from Renode
-by 0.071121 RMS and the one-cycle run by 0.019469. The control matches
-3,135 of 3,136 input-ring writes and places the first processed block at
-the same output-ring position as Renode. The modeled bus and exception
-service still contribute to timing. Use the [pacing option](rust-host.md#compare-instruction-pacing)
-to repeat the comparison with the same ELF and stimulus.
+Use `--instruction-pacing one-cycle` for diagnostic comparisons with the
+reference interpreter. The native timing profile uses modeled core costs.
 
 ### RCC enable registers (v0.2.51)
 
@@ -1315,240 +1129,15 @@ channels at their platform startup frequency and produced different pin levels.
 The probe covers active-high PWM on those two pins. Center-aligned PWM, capture,
 trigger modes, and physical timing are outside this check.
 
-### Keyboard scenario replay (v0.2.71)
-
-The [Rust keyboard command](rust-host.md#replay-keyboard-keyboard) uses the
-Renode scenario CSV and writes the same checkpoint file formats. In the
-350 ms Rev7 replay the MIDI bytes match across the 36 startup bytes, the
-48-byte All Notes Off burst, and the nine control and note bytes. The first
-startup byte completes at 111.374 ms in Rust and 84.260 ms in Renode, so the
-startup bytes fall in different checkpoint windows. The two later windows
-agree on scan counts, 125 and 100. This replay uses one-cycle pacing.
-
-### Renode ADC timing (v0.2.72)
-
-Renode completes the keyboard fixture's ADC conversion on the trigger write.
-The default Rust ADC schedules both sampling and conversion from RCC. The
-same firmware's 50 ms busy wait lasts 50 ms on both runners. The next eight
-calibration passes take about 5.67 ms each with modeled conversion and
-2.34 ms each in Renode.
-
-`keyboard-native --adc-timing immediate` uses the reference conversion
-deadline. The first startup byte completes at 84.286 ms, within 27 µs of
-the Renode capture. Use modeled timing to exercise ADC clock and sample time
-configuration.
-
-### Standalone Synthphone replay (v0.2.74)
-
-The same Rev5 ELF now runs through the stock Rust CLI with an explicit
-`--i2c-sink 1:0x3c` for the carrier display and `--rtt` to capture startup.
-With the sink attached, the firmware reports completed startup and records
-119 display writes in the 80 ms run. Its WAV is byte-identical to the SDK
-capture with the same input and one-cycle pacing. The Renode waveform still
-differs at the same frame indices. With the display address disconnected,
-firmware reports a display initialization panic and produces silent output.
-
-### Synthphone UART replay (v0.2.75)
-
-The Rust CLI accepts the legacy UART-only CSV. A 120 ms Rev5 run sends the
-same Note On and Note Off to the unchanged firmware on both hosts. Both have
-silent output before and after the note, sustained stereo output while held,
-and zero FIFO errors. The first nonzero Rust sample occurs 46 serial frames
-later. At the configured MIDI baud rate, the three incoming bytes take 960 µs
-on the Rust wire. Renode dispatches all three at the requested scenario step.
-
-### Immediate UART arrival (v0.2.76)
-
-`--serial-in-timing immediate` queues the same kind of receive burst as the
-Renode scenario. In the Rev5 note replay, it brings the first nonzero sample
-from 46 frames late to two frames early. Across the 120 ms capture, unshifted
-RMS error falls from 0.132133 to 0.008877. Wire timing remains the default
-for checking baud rate, FIFO occupancy and overrun.
-
-### Synthphone settings across a virtual restart (v0.2.81)
-
-The [shared settings scenario](../tests/fixtures/synthphone-settings.csv)
-saved MIDI volume on both hosts. The three-second Rev5 runs produced zero
-FIFO errors and silence after Note Off. RMS while the note was held measured
-0.079495 in Rust and 0.079599 in Renode.
-
-A second Rust run loaded the saved QSPI image and replayed the same short
-note as a clean boot. Its held-note RMS was 0.096481 with the snapshot and
-0.176882 with blank flash. The saved volume survived a new virtual boot.
-
-### Production DSP mask timing
-
-In the 80 ms Rev5 waveform comparison, the FFT handler starts 11.5 µs later
-in Rust. The mask write inside that handler starts 16.0 µs later, shifting
-the start of the protected window by another 4.5 µs relative to handler entry.
-The TX DMA IRQ arrives about 3.9 µs before the Rust mask and about 1.0 µs after
-the Renode mask. That difference changes whether the audio handler reads
-one RX ring word before or after DMA writes it. The separate masked loopback
-guest matches both runtimes when the mask and input are held constant.
-
-From FFT entry to the mask write, the Rust host reports 3,151 ns more
-CPU bus wait. Instruction fetches account for 2,688 ns of that difference.
-In a private Renode control, synchronizing board time before translated
-instruction fetches during the FFT window raised fetch waits from 4,506 ns
-to 7,181 ns. The Rust run measured 7,194 ns.
-
-The control matches Rust on all 3,240 shared stereo frames. Stock Renode
-still differs by 0.019469 RMS across those frames. Synchronizing fetches
-throughout the run leaves about 0.000118 RMS difference against Rust.
-Synchronizing only cacheable fetches gives the same RMS to six decimal
-places and preserves the stock Renode frame count. The release comparisons
-use stock Renode as their baseline.
-
-### Rev5 production waveform
-
-Both hosts ran the [Rust 1.100 Synthphone ELF](#newer-compilers-fractional-clock-regression)
-with the same 48,014 Hz stereo input. The input WAV SHA256 was
-`54e159d0468842d31e1b0f8e9cce0087907679df0615236b1fcabc107ecde7b6`.
-These runs use one-cycle pacing in Rust and stock Renode 1.17.0 with this
-repository's adapter. No Seed was connected.
-
-| Window | Rust frames | Renode frames | RMS error across shared samples |
-| --- | ---: | ---: | ---: |
-| 80 ms | 3,240 | 3,241 | 0.007931755 |
-| 200 ms | 9,022 | 9,023 | 0.007031397 |
-
-Both durations first emit signal at frame 480 and first differ at frame 971.
-The comparison keeps the emitted frame indices. It makes no time shifts and
-fails `compare_audio --require-identical` on both frame count and sample bits.
-
-Two ring-buffer handoffs explain where the first differences arise.
-
-- **Input.** Three writes to the firmware's input ring differ between 20
-  and 80 ms. At the first differing write, both receivers have the same
-  serial sequence, but the interrupt reads a different frame from DMA.
-  Substituting just that input word in a private control made all 2,890
-  traced writes agree and cut the 80 ms RMS error to 0.004479102.
-- **Output.** The third FFT call, around 31 ms, receives the same 1,024
-  floats and produces the same 1,024 floats in the original comparison.
-  In Rust the TX interrupt clears six output-ring slots before the FFT
-  begins writing the block. In Renode the FFT begins writing before that
-  TX interrupt. The block begins six slots later in Rust.
-
-From entry into that FFT handler to its interrupt-mask write, Rust takes
-77.500 µs longer. Its retired-instruction counter advances 34,039 more times
-and it records 6.510 µs more bus wait. Over the DSP call alone, both hosts
-retire exactly 813,819 instructions with interrupts masked and produce
-identical buffers. Their elapsed times are 1,720.929 µs in Rust and
-1,719.015 µs in Renode. An earlier control left Rust's cached execution
-priority unchanged when it set PRIMASK, allowing one 872-instruction
-transmit interrupt. The corrected probe updates the priority and checks
-the interrupt trace.
-
-TIM2 starts 22.976 µs later in Rust. Two of its interrupts preempt this FFT
-call in Rust, compared with one in Renode. Renode services its next TIM2
-interrupt after the FFT call returns. The two runtimes expose a difference in
-interrupt order here even though they run the same firmware and calculate the
-same FFT output.
-
-Fresh captures with v0.2.90 reproduce the Rev5 result. Rev4 and Rev7 also
-start and emit nonzero audio with the same ELF and input. Both have 3,724
-Rust frames against 3,725 Renode frames at 80 ms. Their first sample difference
-is frame 973, with 0.002786734 RMS error across shared samples.
-
-In a private control, delaying the second TIM2 interrupt and the transmit
-interrupt moved the third FFT's first write to the same output slot as Renode.
-The 80 ms error fell to 0.000270043 RMS. The strict comparison still failed.
-The release leaves interrupt delivery under firmware and peripheral control.
-
-The reference runner polls its DMA transfers on a 1 µs clock. In a private
-control, applying that cadence to the Rust DMA service reduced the 80 ms
-RMS error from 0.007931755 to 0.003020816. The first mismatch was still at
-frame 971. Polling on a 0.5 µs clock gave a similar result. Advancing the
-start of TIM2 by the measured 3.4 µs relative to SAI left the waveform
-unchanged in the 1 µs DMA control.
-
-An 80 ms timing control matches the reference frame count and output-ring
-position for each FFT. With two input-ring writes replayed from Renode,
-all 3,241 stereo frames match bit for bit. One of the writes changes the
-third FFT's input. Later FFT calls can produce different output with
-identical input blocks because they retain state from earlier calls.
-The production captures above measure the gap with firmware-controlled
-interrupts and DMA buffers.
-
 ### Renode timing profile
 
-`emulate --timing renode` keeps the reference's whole-cycle bus waits
-across peripheral ticks. A flash fetch can use the time since the last
-CPU progress report when the flash port was idle. DMA polls every 1 µs.
-These captures used v0.2.94.
+`--timing renode` uses one-cycle instruction pacing and 1 µs DMA and SAI polls.
+It preserves the reference's bus wait, cached flash block, timer and reset
+boundaries. The Renode comparison CI runs a stereo loopback guest and a
+variant that first requests a firmware reset. The full PCM and frame counts
+are checked on both.
 
-| Board | Window | Rust frames | Renode frames | First differing frame | Shared sample RMS error |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Rev4 | 80 ms | 3,726 | 3,725 | 1,483 | 0.001393418 |
-| Rev5 | 80 ms | 3,241 | 3,241 | None | 0 |
-| Rev5 | 200 ms | 9,024 | 9,023 | None in overlap | 0 |
-| Rev7 | 80 ms | 3,726 | 3,725 | 1,483 | 0.001393418 |
-
-The same ELF and WAV described above produced these captures. Rev5
-passes the full 80 ms bit-for-bit check. In the 200 ms run, all 9,023
-shared frames match. The Rust serial clock starts about 11 µs earlier
-and emits an extra frame before the capture ends. The normal firmware
-ran on both hosts with no replayed ring data or forced interrupts.
-
-In v0.2.95, the profile also keeps the old CPU rate through the current
-1 µs scheduler interval when firmware switches clocks. This gives Rev4
-and Rev7 bit-exact PCM across all 3,725 shared frames at 80 ms. Rust
-captures one extra frame on each board. At 200 ms, Rev4 matches the
-full 9,508-frame capture. Rev5 still matches all 3,241 frames at 80 ms
-and all 9,023 shared frames at 200 ms.
-
-In v0.2.96 the profile retries uncached flash fetches after data waits
-and polls the SAI clock on the same 1 µs grid as Renode. The original
-Synthphone input now passes `compare_audio --require-identical` on all
-three boards at 80 ms and 200 ms. The captures contain 3,241 and 9,023
-stereo frames on Rev5, and 3,725 and 9,508 on Rev4 and Rev7.
-
-The first SAI frame remains 1 µs early on Rev5 and 2 µs early on Rev4
-and Rev7. At 50 ms, Rev4 captures 2,280 Rust frames and 2,279 Renode
-frames. All 2,279 shared frames match. An alternate stereo stimulus
-matches the complete 80 ms and 200 ms Rev5 captures. Rev4 still differs
-starting at frame 2,763 with that stimulus.
-
-In v0.2.97 the profile publishes CPU progress at the end of a guest RCC
-write before issuing the next flash fetch. With the original Synthphone
-input, frame counts, PCM bits, and the first and last frame service
-timestamps match Renode on all three boards at 80 and 200 ms. The
-50 ms Rev4 capture also matches, with 2,279 frames. With the alternate
-input, Rev4 and Rev7 still diverge at frame 2,763.
-
-In v0.2.98 the Renode profile fires TIM2 at the programmed limit.
-Synthphone sets ARR to 60,000 and uses a 60 MHz prescaled clock, so
-the virtual update interrupt occurs every 1 ms. The previous native
-interval in this profile included one more tick, about 17 ns per interrupt.
-
-In v0.2.99, the CLI drains RTT every 10 ms with `--timing renode`, the
-same cadence as the reference runner. Draining moves the firmware's RTT
-read cursor and can change how its log writes execute. The ARM test
-checks when the firmware first sees the cursor move and that a short
-capture still drains its final output.
-
-In v0.2.100 the profile reloads SysTick at the programmed count and
-checks cached Thumb flash a block at a time, as the pinned Renode CPU
-does. It publishes progress at the corresponding clock and interrupt
-boundaries. The CLI also drains RTT when the ELF exposes the control
-block, as the reference runner does.
-
-Guest `SYSRESETREQ` takes effect at the next scheduler boundary. The
-20 ms loopback capture after a guest reset matches all 1,244 frame
-samples and both frame service timestamps.
-
-The frozen Rev5 Synthphone ELF was run on all three board profiles.
-Both stereo inputs match the entire PCM stream and the first and last
-frame service timestamps. The 50 ms Rev4 boundary check also passes.
-
-| Board | 80 ms frames per input | 200 ms frames per input |
-| --- | ---: | ---: |
-| Rev4 | 3,725 | 9,508 |
-| Rev5 | 3,241 | 9,023 |
-| Rev7 | 3,725 | 9,508 |
-
-See [Compare audio with Renode](synthphone.md#compare-audio-with-renode)
-for the fixture and commands.
+See [Compare stereo loopback](reference-runner.md#compare-stereo-loopback).
 
 ### TIM2 compare toggle (v0.2.83)
 

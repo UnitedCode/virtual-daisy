@@ -1,5 +1,5 @@
-//! Standalone Rust runner. It has no Synthphone paths or startup expectations.
-use super::{fs, rtt::Rtt, serial_input, PathBuf, Result};
+//! Firmware capture and assertions for the Rust host.
+use super::{fs, gpio_input, gpio_input::Pin, serial_input, PathBuf, Result};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{OsStr, OsString},
@@ -10,13 +10,22 @@ use std::{
 use virtual_daisy::{
     board::Board,
     machine::{DmaService, I2cRecorder, InstructionPacing, Machine, TimingProfile},
+    rtt::Rtt,
 };
 
 const DEFAULT_STEPS_PER_MS: u64 = 600_000;
 const RENODE_RTT_POLL_MS: u64 = 10;
 
 fn help() -> &'static str {
-    "Usage: virtual-daisy demo --board rev5 --out results/demo\n       virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n         [--duration-ms 1000] [--max-steps N] [--input audio.wav] [--resample-input] [--qspi flash.vdnor]\n         [--timing native|renode] [--instruction-pacing modeled|one-cycle] [--dma-service bus|renode]\n         [--i2c-sink 1:0x3c] [--rtt] [--expect-rtt TEXT] [--serial-in actions.csv] [--serial-in-timing wire|immediate]\n\nRust only. No Renode or .NET installation is needed. Captures get a new subdirectory; earlier runs are preserved."
+    "Usage: virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n\nInput and capture:\n  --duration-ms N               Virtual run length (default 1000)\n  --input WAV --resample-input   Replay audio at the guest's configured rate\n  --gpio-in CSV                 Apply time_ms,pin,high|low|release actions\n  --serial-in CSV               Replay USART1 bytes\n  --serial-in-timing MODE       wire (default) or immediate\n  --i2c-sink BUS:ADDRESS        Record writes to an external I²C address\n  --rtt                        Save SEGGER RTT output\n  --qspi IMAGE                 Restore virtual QSPI flash\n\nAssertions (nonzero exit on failure):\n  --expect-pin PC7=high         Check a final GPIO pad level (repeatable)\n  --expect-register ADDR=VALUE  Check a final aligned 32-bit value (repeatable)\n  --expect-rtt TEXT             Find text in the captured RTT output\n\nAdvanced: --timing native|renode, --instruction-pacing modeled|one-cycle,\n          --dma-service bus|renode, --max-steps N\nSmoke test: virtual-daisy demo --board rev5 --out results/demo"
+}
+
+fn number(value: &str) -> Result<u32> {
+    if let Some(hex) = value.strip_prefix("0x") {
+        Ok(u32::from_str_radix(hex, 16)?)
+    } else {
+        Ok(value.parse()?)
+    }
 }
 pub(super) fn parse_pacing(value: &OsStr) -> Result<InstructionPacing> {
     match value.to_str() {
@@ -58,6 +67,9 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut recorder = None;
     let mut capture_rtt = false;
     let mut expected_rtt = None;
+    let mut gpio_source = None;
+    let mut expected_pins = Vec::<(Pin, bool)>::new();
+    let mut expected_registers = Vec::new();
     let mut timing = TimingProfile::default();
     let mut pacing = None;
     let mut dma_service = None;
@@ -78,6 +90,25 @@ pub fn run(args: &[OsString]) -> Result<()> {
             .ok_or_else(|| format!("missing value for {option}\n{}", help()))?;
         i += 1;
         match option {
+            "--gpio-in" => gpio_source = Some(PathBuf::from(value)),
+            "--expect-pin" => {
+                let (pin, level) = value
+                    .to_str()
+                    .and_then(|v| v.split_once('='))
+                    .ok_or("--expect-pin requires PIN=high|low")?;
+                expected_pins.push((pin.parse()?, gpio_input::level(level)?));
+            }
+            "--expect-register" => {
+                let (address, expected) = value
+                    .to_str()
+                    .and_then(|v| v.split_once('='))
+                    .ok_or("--expect-register requires ADDRESS=VALUE")?;
+                let address = number(address)?;
+                if !address.is_multiple_of(4) {
+                    return Err("--expect-register requires a word-aligned address".into());
+                }
+                expected_registers.push((address, number(expected)?));
+            }
             "--elf" => elf = Some(PathBuf::from(value)),
             "--board" => {
                 board = Some(
@@ -169,6 +200,16 @@ pub fn run(args: &[OsString]) -> Result<()> {
     if demo && serial_input.is_some() {
         return Err("Use emulate to replay USART1 input".into());
     }
+    if demo
+        && (gpio_source.is_some() || !expected_pins.is_empty() || !expected_registers.is_empty())
+    {
+        return Err("Use emulate for GPIO input and custom assertions".into());
+    }
+    let gpio_source = gpio_source.map(fs::read_to_string).transpose()?;
+    let mut gpio = match &gpio_source {
+        Some(csv) => gpio_input::parse(csv, duration)?,
+        None => Default::default(),
+    };
     if serial_immediate && serial_input.is_none() {
         return Err("--serial-in-timing immediate requires --serial-in actions.csv".into());
     }
@@ -231,6 +272,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut serial = Vec::new();
     let mut failure = None;
     let mut sent = 0;
+    let mut gpio_actions = 0;
     let show_progress = std::io::stderr().is_terminal();
     let rtt_poll_ms = match timing {
         TimingProfile::Native => 1,
@@ -238,6 +280,15 @@ pub fn run(args: &[OsString]) -> Result<()> {
     };
     // Drain output throughout the run so long captures do not retain board FIFOs.
     'capture: for ms in 0..duration {
+        while gpio.front().is_some_and(|action| action.time_ms == ms) {
+            let action = gpio.pop_front().unwrap();
+            let pin = action.pin;
+            if let Err(error) = action.apply(&mut machine) {
+                failure = Some(format!("GPIO {pin} input at {ms} ms failed. {error}"));
+                break 'capture;
+            }
+            gpio_actions += 1;
+        }
         while let Some(&(time, byte)) = incoming.front().filter(|&&(time, _)| time == ms) {
             let queued = if serial_immediate {
                 machine.receive_serial_immediate(&[byte])
@@ -302,6 +353,57 @@ pub fn run(args: &[OsString]) -> Result<()> {
             failure = Some(format!("input is {input} Hz; firmware configured {:.6} Hz. Use --resample-input or provide input at the firmware rate",output.hz()));
         }
     }
+    let mut assertions = String::new();
+    if failure.is_none() {
+        use std::fmt::Write as _;
+        for (pin, expected) in expected_pins {
+            match pin.read(&mut machine) {
+                Ok(actual) => {
+                    let level = |high| if high { "high" } else { "low" };
+                    writeln!(
+                        assertions,
+                        "pin {pin}: expected {}, got {}",
+                        level(expected),
+                        level(actual)
+                    )?;
+                    if actual != expected {
+                        failure.get_or_insert_with(|| format!("GPIO assertion failed for {pin}"));
+                    }
+                }
+                Err(error) => {
+                    writeln!(assertions, "pin {pin}: read failed ({error})")?;
+                    failure.get_or_insert_with(|| format!("Cannot read GPIO {pin}: {error}"));
+                }
+            }
+        }
+        for (address, expected) in expected_registers {
+            match machine.read32(address) {
+                Ok(actual) => {
+                    writeln!(
+                        assertions,
+                        "register {address:#010x}: expected {expected:#010x}, got {actual:#010x}"
+                    )?;
+                    if actual != expected {
+                        failure.get_or_insert_with(|| {
+                            format!("Register assertion failed at {address:#010x}")
+                        });
+                    }
+                }
+                Err(error) => {
+                    writeln!(
+                        assertions,
+                        "register {address:#010x}: read failed ({error})"
+                    )?;
+                    failure.get_or_insert_with(|| {
+                        format!("Cannot read register {address:#010x}: {error}")
+                    });
+                }
+            }
+        }
+    }
+    if !assertions.is_empty() {
+        fs::write(directory.join("assertions.txt"), assertions)?;
+    }
     fs::write(
         directory.join(if demo { "firmware.bin" } else { "firmware.elf" }),
         &image,
@@ -347,6 +449,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
         stats.frames,stats.underruns,stats.overruns,stats.mixed_sample_rates,
         failure.as_deref().unwrap_or("none")
     );
+    let report = format!("{report}gpio_input_actions={gpio_actions}\n");
     let frame_time =
         |time: Option<u64>| time.map_or_else(|| "none".to_owned(), |ns| ns.to_string());
     let span = machine.audio_frame_span_ns();
@@ -367,6 +470,9 @@ pub fn run(args: &[OsString]) -> Result<()> {
     }
     if let Some(csv) = serial_source {
         fs::write(directory.join("serial-in.csv"), csv)?;
+    }
+    if let Some(csv) = gpio_source {
+        fs::write(directory.join("gpio-in.csv"), csv)?;
     }
     fs::write(directory.join("memory.txt"), machine.memory_report())?;
     if machine.nonvolatile_revision() != flash_revision {

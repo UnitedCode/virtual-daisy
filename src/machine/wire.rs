@@ -25,6 +25,7 @@ pub(super) struct I2c {
     address: u8,
     reading: bool,
     tx_remaining: u32,
+    tx_preload: Option<u8>,
     packet: Vec<u8>,
     receive: VecDeque<u8>,
 }
@@ -37,6 +38,7 @@ impl Default for I2c {
             address: 0,
             reading: false,
             tx_remaining: 0,
+            tx_preload: None,
             packet: Vec::new(),
             receive: VecDeque::new(),
         }
@@ -78,6 +80,7 @@ impl I2c {
                 if v & 1 == 0 {
                     self.regs[6] = TXE;
                     self.tx_remaining = 0;
+                    self.tx_preload = None;
                     self.packet.clear();
                     self.receive.clear();
                 }
@@ -118,20 +121,20 @@ impl I2c {
                     }
                 }
             }
+            0x18 if v & TXE != 0 => {
+                self.tx_preload = None;
+                self.regs[6] |= TXE;
+            }
+            0x18 => {}
             0x1c => self.regs[6] &= !(v & 0x3f38),
             0x24 => return Err("I2C receive data register is read-only"),
             0x28 => {
-                if self.tx_remaining == 0 {
-                    return Err("I2C transmit without a write transaction");
+                if self.tx_remaining != 0 {
+                    return Ok(self.transmit(v as u8));
                 }
-                self.packet.push(v as u8);
-                self.tx_remaining -= 1;
-                if self.tx_remaining == 0 {
-                    self.finish_count();
-                    if self.regs[6] & TCR == 0 {
-                        return Ok(self.take_write());
-                    }
-                }
+                // The HAL can fill TXDR before issuing START.
+                self.tx_preload = Some(v as u8);
+                self.regs[6] &= !TXE;
             }
             _ => self.regs[register] = v,
         }
@@ -151,6 +154,22 @@ impl I2c {
         } else {
             self.tx_remaining = count;
             self.set_transfer_flags(BUSY | TXIS);
+            if let Some(byte) = self.tx_preload.take() {
+                self.regs[6] |= TXE;
+                return self.transmit(byte);
+            }
+        }
+        None
+    }
+
+    fn transmit(&mut self, byte: u8) -> Option<(u8, Transfer)> {
+        self.packet.push(byte);
+        self.tx_remaining -= 1;
+        if self.tx_remaining == 0 {
+            self.finish_count();
+            if self.regs[6] & TCR == 0 {
+                return self.take_write();
+            }
         }
         None
     }

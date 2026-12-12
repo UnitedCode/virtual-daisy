@@ -11,12 +11,13 @@ mod dma;
 mod flash;
 mod gpio;
 pub mod host;
-pub mod keyboard;
 #[cfg(feature = "rust-host")]
 pub mod machine;
 pub mod memory;
 pub mod nor;
 pub mod qspi;
+#[cfg(feature = "rust-host")]
+pub mod rtt;
 mod sai;
 mod sai_capture;
 #[cfg(test)]

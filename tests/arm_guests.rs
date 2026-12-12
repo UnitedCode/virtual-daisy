@@ -452,7 +452,10 @@ fn guest_with_flags(name: &str, flags: &[&str]) -> (PathBuf, Vec<u8>) {
         )
         .unwrap();
     }
-    let linker = if matches!(name, "audio_dma" | "audio_dma_tx_irq" | "rtt_poll") {
+    let linker = if matches!(
+        name,
+        "audio_dma" | "audio_dma_tx_irq" | "rtt_poll" | "gpio_response"
+    ) {
         "guests/flash.ld"
     } else {
         "guests/cpu.ld"
@@ -482,6 +485,58 @@ fn guest_with_flags(name: &str, flags: &[&str]) -> (PathBuf, Vec<u8>) {
         .success());
     let bytes = fs::read(elf).unwrap();
     (directory, bytes)
+}
+
+#[test]
+#[ignore = "requires rustup target add thumbv7em-none-eabihf"]
+fn cli_replays_gpio_and_preserves_assertion_evidence_on_failure() {
+    let (directory, _) = guest("gpio_response");
+    let input = directory.join("gpio.csv");
+    fs::write(&input, "0,PA0,low\n1,PA0,high\n").unwrap();
+    let elf = directory.join("gpio_response.elf");
+    for board in ["rev4", "rev5", "rev7"] {
+        for (expected, pass) in [("PA1=high", true), ("PA1=low", false)] {
+            let captures = directory.join(format!("{board}-{pass}"));
+            let output = Command::new(env!("CARGO_BIN_EXE_virtual-daisy"))
+                .args(["emulate", "--elf"])
+                .arg(&elf)
+                .args(["--board", board, "--duration-ms", "2", "--gpio-in"])
+                .arg(&input)
+                .args([
+                    "--expect-pin",
+                    expected,
+                    "--expect-register",
+                    "0xe000ed28=0",
+                    "--out",
+                ])
+                .arg(&captures)
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.success(),
+                pass,
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let run = fs::read_dir(captures)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            let evidence = fs::read_to_string(run.join("assertions.txt")).unwrap();
+            assert!(evidence.contains("got high"));
+            assert!(evidence.contains("register 0xe000ed28: expected 0x00000000, got 0x00000000"));
+            let report = fs::read_to_string(run.join("report.txt")).unwrap();
+            assert!(report.contains("gpio_input_actions=2"));
+            assert!(report.contains(if pass {
+                "status=completed"
+            } else {
+                "status=failed"
+            }));
+        }
+    }
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

@@ -2,7 +2,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Reflection;
 using System.Runtime.Loader;
 using Antmicro.Renode.Core;
@@ -135,8 +134,6 @@ public static class DaisyHost
         imageArchitecture.Register(2,0,args[9]=="maximum" ? 1U:0U,true);
         imageArchitecture.ImageLoading=true;
         try { bus.LoadELF(args[2]); } finally { imageArchitecture.ImageLoading=false; }
-        if(args[5]!="capture") foreach(var entry in new[] { Tuple.Create("gpioPortA", new[] {0, 3, 7}), Tuple.Create("gpioPortB", new[] {1}), Tuple.Create("gpioPortC", new[] {0, 7, 9, 10, 11}) })
-            foreach(int pin in entry.Item2) ((IGPIOReceiver)machine["sysbus." + entry.Item1]).OnGPIO(pin, true);
         ((DaisyGpio)machine["sysbus.gpioPortD"]).ConfigureStraps(uint.Parse(args[7]));
         Console.WriteLine("Board: " + args[6]);
         var cpu = (CortexM)machine["sysbus.cpu"];
@@ -240,7 +237,6 @@ public static class DaisyHost
             File.WriteAllBytes(args[3]+".systick.bin",bus.ReadBytes(0x20019f00UL,128));
             emulation.Dispose();return;
         }
-        if(args[5].StartsWith("keyboard")) { DaisyKeyboardHost.Run(emulation,machine,args[3],args[10],args[5]=="keyboard-instant");emulation.Dispose();return; }
         if(args[5]=="architecture" || args[5]=="runtime-fault") { ArchitectureProbes(emulation,machine,args[3],args[5]=="runtime-fault"); emulation.Dispose(); return; }
         if(args[5]=="flash" || args[5]=="flash-wait-fault") {FlashProbes(emulation,machine,args[3],args[5]=="flash-wait-fault");emulation.Dispose();return;}
         if(args[5]=="timing" || args[5]=="dsb-fault" || args[5]=="entry-fault") {TimingProbes(emulation,machine,args[3],args[5]);emulation.Dispose();return;}
@@ -259,56 +255,28 @@ public static class DaisyHost
         var input = new float[bytes.Length / 4];
         Buffer.BlockCopy(bytes, 0, input, 0, bytes.Length);
         sai.LoadInput(input);
-        var stimuli=args.Length==11 ? File.ReadAllLines(args[10]).Select(line=>line.Split(',')).ToArray():Array.Empty<string[]>();
         sai.IdealLineInput = args[8] == "ideal-line";
-        sai.SuppressReceive = args[5] == "drop-rx";
         using(var log = new StreamWriter(args[3] + ".rtt"))
         {
-            var startupText=args[5]=="startup" ? new StringBuilder():null;
             IEnumerable<ulong> symbols;
             bool hasRtt=((SystemBus)machine["sysbus"]).TryGetAllSymbolAddresses("_SEGGER_RTT", out symbols);
-            if(!hasRtt && args[5]!="capture") throw new InvalidOperationException("Firmware has no RTT symbol");
             ulong rtt = hasRtt ? symbols.Single():0;
             int steps=int.Parse(Environment.GetEnvironmentVariable("VIRTUAL_DAISY_AUDIO_STEPS")??"100");
             if(steps<1 || steps>1000) throw new InvalidDataException("Audio steps must be in 1..1000");
             for(int step = 0; step < steps; step++)
             {
-                foreach(var stimulus in stimuli) {
-                    if(int.Parse(stimulus[0])!=step) continue;
-                    ApplyStimulus(machine,stimulus);
-                    Console.WriteLine("Stimulus: "+string.Join(",",stimulus));
-                }
                 emulation.RunFor(TimeInterval.FromSeconds(0.01));
                 if(step%10==0) {Console.WriteLine($"Audio progress: {(step+1)*10} ms, PC={cpu.PC}");imageArchitecture.Save(args[3]+".progress.txt");}
-                if(step == 20 && args[5] == "cacheable-dma") {
-                    uint selected = bus.ReadDoubleWord(0xE000ED98);
-                    bus.WriteDoubleWord(0xE000ED98, 0);
-                    uint rasr = bus.ReadDoubleWord(0xE000EDA0);
-                    bus.WriteDoubleWord(0xE000EDA0, (rasr & ~0x003F0000U) | 0x000B0000U);
-                    bus.WriteDoubleWord(0xE000ED98, selected);
-                }
-                if(step == 20 && args[5] == "dtcm-dma") {
-                    uint cr=bus.ReadDoubleWord(0x40020010);
-                    bus.WriteDoubleWord(0x40020010,cr&~1U);
-                    emulation.RunFor(TimeInterval.FromMicroseconds(20));
-                    if((bus.ReadDoubleWord(0x40020010)&1)!=0) throw new InvalidOperationException("DMA did not finish its active transfer before reconfiguration");
-                    bus.WriteDoubleWord(0x4002001c,0x20000000);
-                    bus.WriteDoubleWord(0x40020020,0x20000000);
-                    bus.WriteDoubleWord(0x40020010,cr|1U);
-                }
-                if(step==20 && args[5]=="bus-contention") ((DaisyNvic)machine["sysbus.nvic"]).Architecture.InjectBusLoad(8,2000000);
                 if(!hasRtt) continue;
                 uint buffer = bus.ReadDoubleWord(rtt + 28);
                 uint capacity = bus.ReadDoubleWord(rtt + 32);
                 uint write = bus.ReadDoubleWord(rtt + 36);
                 uint read = bus.ReadDoubleWord(rtt + 40);
                 if(capacity == 0 || capacity > 65536 || read >= capacity || write >= capacity) continue;
-                while(read != write) { char character=(char)bus.ReadByte(buffer + read);log.Write(character);startupText?.Append(character);read = (read + 1) % capacity; }
+                while(read != write) { char character=(char)bus.ReadByte(buffer + read);log.Write(character);read = (read + 1) % capacity; }
                 bus.WriteDoubleWord(rtt + 40, read);
-                if(startupText!=null && startupText.ToString().Contains("Startup done!!") && startupText.ToString().Contains("Startup complete, transitioning away from splash screen")) break;
             }
         }
-        if(args[5]=="startup") File.WriteAllText(args[3]+".startup-time.txt",$"elapsed_ns={machine.ElapsedVirtualTime.TimeElapsed.TotalNanoseconds}\n");
         Console.WriteLine("PC: " + cpu.PC);
         using(var faults=new StreamWriter(args[3]+".cpu-faults.txt")) {
             foreach(var address in new uint[]{0xE000ED28,0xE000ED2C,0xE000ED34,0xE000ED38})
@@ -323,30 +291,6 @@ public static class DaisyHost
         ((DaisyNvic)machine["sysbus.nvic"]).SaveMemory(args[3] + ".memory.txt");
         File.WriteAllText(args[3]+".bus.txt",$"dma1_lisr={bus.ReadDoubleWord(0x40020000)}\ndma1_s0cr={bus.ReadDoubleWord(0x40020010)}\ndma1_s0ndtr={bus.ReadDoubleWord(0x40020014)}\n");
         emulation.Dispose();
-    }
-    // Mandatory Renode API dispatch only. Fixture steps/pins/bytes are supplied
-    // by the Rust runner; this never edits guest instructions or RAM state.
-    private static void ApplyStimulus(Machine machine,string[] fields) {
-        switch(fields[1]) {
-        case "uart":
-            if(fields.Length!=4) throw new InvalidDataException("Invalid UART stimulus");
-            ((Antmicro.Renode.Peripherals.UART.IUART)machine["sysbus."+fields[2]]).WriteChar(byte.Parse(fields[3]));
-            break;
-        case "gpio":
-            if(fields.Length!=5 || (fields[4]!="0" && fields[4]!="1")) throw new InvalidDataException("Invalid GPIO stimulus");
-            ((DaisyGpio)machine["sysbus."+fields[2]]).OnGPIO(int.Parse(fields[3]),fields[4]=="1");
-            break;
-        case "link":
-        case "unlink":
-            if(fields.Length!=6) throw new InvalidDataException("Invalid keypad stimulus");
-            var column=(DaisyGpio)machine["sysbus."+fields[2]];
-            var row=(DaisyGpio)machine["sysbus."+fields[4]];
-            int output=int.Parse(fields[3]),inputPin=int.Parse(fields[5]);
-            if(fields[1]=="link") column.Connections[output].Connect(row,inputPin);
-            else {column.Connections[output].Disconnect();row.OnGPIO(inputPin,true);}
-            break;
-        default: throw new InvalidDataException("Unknown stimulus action");
-        }
     }
     private static void ArchitectureProbes(Emulation emulation,Machine machine,string prefix,bool disableRuntime)
     {

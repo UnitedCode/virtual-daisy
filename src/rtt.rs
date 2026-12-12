@@ -1,19 +1,21 @@
 //! Drain the first SEGGER RTT up channel the same way as a debug probe.
-use super::Result;
+use crate::{machine::Machine, memory::SystemMemory};
 use object::{read::elf::ElfFile32, LittleEndian, Object, ObjectSymbol};
 use std::{
     fs::File,
     io::{BufWriter, Write},
     path::Path,
 };
-use virtual_daisy::{machine::Machine, memory::SystemMemory};
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// Recorder for an ELF's first SEGGER RTT up channel.
 pub struct Rtt {
     control: u32,
     log: BufWriter<File>,
 }
 
 impl Rtt {
+    /// Create a recorder if the ELF contains a valid `_SEGGER_RTT` symbol.
     pub fn open(image: &[u8], path: &Path) -> Result<Option<Self>> {
         let elf = ElfFile32::<LittleEndian>::parse(image)?;
         let Some(symbol) = elf.symbol_by_name("_SEGGER_RTT") else {
@@ -29,6 +31,7 @@ impl Rtt {
         }))
     }
 
+    /// Flush available bytes and advance the guest's read cursor.
     pub fn drain(&mut self, machine: &mut Machine) -> Result<()> {
         let base = self.control;
         if machine.read32(base)? != u32::from_le_bytes(*b"SEGG")
@@ -84,12 +87,15 @@ fn in_ram(address: u32, length: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use virtual_daisy::board::Board;
+    use crate::board::Board;
+    use std::{fs, time::SystemTime};
 
     #[test]
     fn wrapped_channel_is_drained_and_acknowledged_in_guest_ram() {
-        let directory = crate::emulate::capture_directory(&std::env::temp_dir()).unwrap();
+        let stamp = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("daisy-rtt-{}-{stamp}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
         let path = directory.join("wrapped.rtt");
         let base = 0x2000_0000;
         let buffer = base + 0x100;

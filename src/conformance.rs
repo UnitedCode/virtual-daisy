@@ -28,7 +28,6 @@ pub fn write(
         ("independent_board_captures","0"),
         ("verified_hardware_scope","none"),
         ("required_checks_scope","FULL_SUITE_ONLY_SEE_RUN_SUMMARY_FOR_ACTUAL_SCOPE"),
-        ("required_functional_checks","boot,stereo-pcm,autotune,silence-fault,rx-dma-fault,cacheable-dma-fault,dtcm-dma-fault,bus-contention-fault,arm-generated-code,runtime-cache-fault,arm-flash-program-erase,flash-wait-bypass,arm-writeback-dsb,dsb-bypass,arm-exception-frame-return,entry-wait-bypass,arm-wait-irq-restart,wait-preemption-bypass,arm-qspi-storage,arm-qspi-mapped-execution,arm-qspi-timeout-irq,qspi-missing-irq,qspi-corrupt-data,qspi-stale-timer"),
         ("source_checks","revision-straps,codec-reset-and-mute,signed-pcm-range,sai-wiring,mpu-cache-policy,dcache-maintenance,icache-maintenance,dma-tcm-access,pll-fraction-latch,sai-dividers,dwt-cyccnt,sdram-timing-bounds,codec-nominal-delay,flash-read-queue,axi-qos-and-issuing,dma-priority-arbitration,flash-program-buffer-and-flags,live-flash-buffer,deferred-dirty-writeback,exception-vector-default-map,gpio-lock-analog-open-drain,qspi-nor-commands,qspi-dummy-clocks,qspi-clock-gates"),
         ("cpu_timing","UNCALIBRATED"),
         ("data_cache_coherence","FUNCTIONAL_MODEL"),

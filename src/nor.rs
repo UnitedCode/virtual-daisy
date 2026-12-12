@@ -60,6 +60,10 @@ impl Default for NorFlash {
     }
 }
 impl NorFlash {
+    pub(crate) fn recovery_deadline(&self) -> Option<u64> {
+        (self.now < self.recovery_until).then_some(self.recovery_until)
+    }
+
     /// Completed nonvolatile cells only; power loss does not complete an erase
     /// or program operation. Preserve programmed-FF history and protection bits.
     pub fn nonvolatile_image(&self) -> Vec<u8> {

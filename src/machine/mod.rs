@@ -8,6 +8,7 @@ mod i2c_recorder;
 mod image;
 mod input;
 mod reference_flash;
+mod rng;
 mod seed;
 mod serial;
 mod timer;

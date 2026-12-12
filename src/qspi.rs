@@ -502,6 +502,11 @@ impl Qspi {
         Ok(())
     }
     fn poll_once(&mut self) -> Result<(), &'static str> {
+        if let Some(deadline) = self.chip.recovery_deadline() {
+            // Undefined serial output cannot satisfy an automatic status match.
+            self.next_poll = deadline;
+            return Ok(());
+        }
         let bytes = self.read_packet(self.address, self.expected as usize)?;
         self.last_status = bytes
             .iter()
