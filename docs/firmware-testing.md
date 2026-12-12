@@ -8,9 +8,11 @@ revision and firmware build you would use for a hardware test.
 This example compiles a small Seed firmware that copies a button on PA0
 to an output on PA1. The same test command works with your own ELF.
 
-From the Virtual Daisy checkout:
+Clone the example sources, then build and run the guest.
 
 ```sh
+git clone --branch v0.4.0 https://github.com/UnitedCode/virtual-daisy.git
+cd virtual-daisy
 rustup target add thumbv7em-none-eabihf
 mkdir -p results
 rustc --edition=2021 --target thumbv7em-none-eabihf \
@@ -69,6 +71,15 @@ build. Run Virtual Daisy with explicit assertions and upload the output
 directory even on failure. A completed run by itself means the emulator
 ran for the requested virtual duration. Your assertions define what counts
 as a firmware pass.
+
+## Project examples
+
+- **Synthphone** shows how to send a MIDI settings change over USART1,
+  check the firmware's RTT log, and carry saved QSPI flash into the next
+  boot. [MIDI settings replay](https://github.com/UnitedCode/synth-phone-e-v2-rust/blob/main/docs/virtual-daisy.md#replay-midi-settings)
+- **Keyboard Keyboard** shows how a Rust carrier can model an instrument's
+  analog multiplexer, drive its sensor inputs, and capture the MIDI it
+  emits. [Carrier and scenario replay](https://github.com/UnitedCode/keyboard-keyboard/blob/main/tools/seed-tests/README.md#replay-a-scenario-on-the-rust-host)
 
 ## If the run stops early
 

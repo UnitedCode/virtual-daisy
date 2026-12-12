@@ -1,10 +1,11 @@
 //! Firmware capture and assertions for the Rust host.
-use super::{fs, gpio_input, gpio_input::Pin, serial_input, PathBuf, Result};
+use super::{gpio_input, gpio_input::Pin, serial_input, Result};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{OsStr, OsString},
+    fs,
     io::{IsTerminal, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 use virtual_daisy::{
@@ -17,7 +18,28 @@ const DEFAULT_STEPS_PER_MS: u64 = 600_000;
 const RENODE_RTT_POLL_MS: u64 = 10;
 
 fn help() -> &'static str {
-    "Usage: virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture\n\nInput and capture:\n  --duration-ms N               Virtual run length (default 1000)\n  --input WAV --resample-input   Replay audio at the guest's configured rate\n  --gpio-in CSV                 Apply time_ms,pin,high|low|release actions\n  --serial-in CSV               Replay USART1 bytes\n  --serial-in-timing MODE       wire (default) or immediate\n  --i2c-sink BUS:ADDRESS        Record writes to an external I²C address\n  --rtt                        Save SEGGER RTT output\n  --qspi IMAGE                 Restore virtual QSPI flash\n\nAssertions (nonzero exit on failure):\n  --expect-pin PC7=high         Check a final GPIO pad level (repeatable)\n  --expect-register ADDR=VALUE  Check a final aligned 32-bit value (repeatable)\n  --expect-rtt TEXT             Find text in the captured RTT output\n\nAdvanced: --timing native|renode, --instruction-pacing modeled|one-cycle,\n          --dma-service bus|renode, --max-steps N\nSmoke test: virtual-daisy demo --board rev5 --out results/demo"
+    "Usage: virtual-daisy emulate --elf firmware.elf --board rev4|rev5|rev7 --out results/capture
+
+Input and capture:
+  --duration-ms N                Virtual run length (default 1000)
+  --input WAV --resample-input   Replay audio at the guest's configured rate
+  --gpio-in CSV                  Apply time_ms,pin,high|low|release actions
+  --serial-in CSV                Replay USART1 bytes
+  --serial-in-timing MODE        wire (default) or immediate
+  --i2c-sink BUS:ADDRESS         Record writes to an external I²C address
+  --rtt                         Save SEGGER RTT output
+  --qspi IMAGE                  Restore virtual QSPI flash
+
+Assertions (nonzero exit on failure):
+  --expect-pin PC7=high          Check a final GPIO pad level (repeatable)
+  --expect-register ADDR=VALUE   Check a final aligned 32-bit value (repeatable)
+  --expect-rtt TEXT              Find text in the captured RTT output
+  --codec NAME                   Require the selected board's codec
+  --require-hardware-match      Reject unverified physical equivalence
+
+Advanced: --timing native|renode, --instruction-pacing modeled|one-cycle,
+          --dma-service bus|renode, --max-steps N
+Smoke test: virtual-daisy demo --board rev5 --out results/demo"
 }
 
 fn number(value: &str) -> Result<u32> {
@@ -56,6 +78,8 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let demo = args[0] == "demo";
     let mut elf = None;
     let mut board = None;
+    let mut codec = None;
+    let mut require_hardware = false;
     let mut out = None;
     let mut duration = if demo { 10 } else { 1000 };
     let mut steps = None;
@@ -83,6 +107,10 @@ pub fn run(args: &[OsString]) -> Result<()> {
         }
         if option == "--rtt" {
             capture_rtt = true;
+            continue;
+        }
+        if option == "--require-hardware-match" {
+            require_hardware = true;
             continue;
         }
         let value = args
@@ -117,6 +145,12 @@ pub fn run(args: &[OsString]) -> Result<()> {
                         .ok_or("board must be rev4, rev5 or rev7")?
                         .parse::<Board>()?,
                 )
+            }
+            "--codec" => {
+                if codec.is_some() {
+                    return Err("Duplicate --codec".into());
+                }
+                codec = Some(value.to_str().ok_or("--codec requires a name")?);
             }
             "--out" => out = Some(PathBuf::from(value)),
             "--input" => input = Some(PathBuf::from(value)),
@@ -183,6 +217,14 @@ pub fn run(args: &[OsString]) -> Result<()> {
         }
     }
     let board = board.ok_or_else(|| format!("choose --board rev4, rev5 or rev7\n{}", help()))?;
+    if let Some(codec) = codec {
+        board.validate_codec(codec)?;
+    }
+    if require_hardware {
+        return Err(
+            "Hardware equivalence is UNVERIFIED. A physical Seed comparison is required.".into(),
+        );
+    }
     let out = out.ok_or_else(|| format!("choose an --out directory\n{}", help()))?;
     if !(1..=10_000).contains(&duration) || steps == Some(0) {
         return Err("duration must be 1..10000 ms and the step budget must be nonzero".into());
@@ -229,7 +271,8 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut machine = if demo {
         Machine::from_binary(board, &image)?
     } else {
-        Machine::from_elf(board, &image)?
+        Machine::from_elf(board, &image)
+            .map_err(|error| format!("Cannot load firmware ELF: {error}"))?
     };
     machine.set_timing_profile(timing)?;
     let pacing = pacing.unwrap_or(timing.instruction_pacing());

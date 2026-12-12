@@ -26,6 +26,8 @@ mod long_multiply_probe;
 mod psr_probe;
 #[path = "../src/rcc_gates_probe.rs"]
 mod rcc_gates_probe;
+#[path = "support/reference.rs"]
+mod reference;
 #[path = "../cpu/fixtures/saturation_probe.rs"]
 mod saturation_probe;
 #[path = "../src/tim2_pwm_probe.rs"]
@@ -74,12 +76,9 @@ fn unprivileged_guest_checks_mpu_permissions_alignment_and_user_stir() {
         .flat_map(|i| machine.read32(0x20019800 + i * 4).unwrap().to_le_bytes())
         .collect();
     unprivileged_probe::check(&data).unwrap();
-    if let Some(path) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
-        let reference =
-            fs::read(PathBuf::from(path).join("unprivileged.unprivileged.bin")).unwrap();
-        unprivileged_probe::check(&reference).unwrap();
-        assert_eq!(data, reference);
-    }
+    let expected = reference::read("unprivileged.unprivileged.bin");
+    unprivileged_probe::check(&expected).unwrap();
+    assert_eq!(data, expected);
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -126,16 +125,10 @@ fn event_guest_checks_pending_edges_masks_wfe_wfi_and_exception_return() {
         .flat_map(|i| machine.read32(0x20019800 + i * 4).unwrap().to_le_bytes())
         .collect();
     events_probe::check(&data).unwrap();
-    if let Some(path) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
-        let path = PathBuf::from(path);
-        let reference = fs::read(path.join("events.events.bin")).unwrap();
-        events_probe::check(&reference).unwrap();
-        assert_eq!(data, reference);
-        assert!(events_probe::check(
-            &fs::read(path.join("events-noop-control.events.bin")).unwrap()
-        )
-        .is_err());
-    }
+    let expected = reference::read("events.events.bin");
+    events_probe::check(&expected).unwrap();
+    assert_eq!(data, expected);
+    assert!(events_probe::check(&reference::read("events-noop-control.events.bin")).is_err());
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -163,19 +156,7 @@ fn rcc_gate_guest_checks_reset_readback_and_alias_access() {
         })
         .collect();
     rcc_gates_probe::check(&data).unwrap();
-    if let Some(path) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
-        let reference = PathBuf::from(path).join("rcc-gates.rcc-gates.bin");
-        match fs::read(reference) {
-            // The original probe checked only AHB4 and APB4.
-            Ok(reference) if reference.len() == rcc_gates_probe::ORIGINAL_WORDS * 4 => {
-                assert_eq!(data[..reference.len()], reference);
-            }
-            Ok(reference) => assert_eq!(data, reference),
-            // Earlier reference bundles predate this guest.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => panic!("reading RCC gate results: {error}"),
-        }
-    }
+    assert_eq!(data, reference::read("rcc-gates.rcc-gates.bin"));
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -217,18 +198,11 @@ fn tim2_output_guest_matches_pin_levels_across_clock_changes() {
             })
             .collect();
         tim2_pwm_probe::check(&data, probe == "tim2-toggle").unwrap();
-        if let Some(path) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
-            let reference = PathBuf::from(path).join(format!("{probe}.{probe}.bin"));
-            match fs::read(reference) {
-                Ok(reference) => assert_eq!(data, reference, "{probe}"),
-                Err(error)
-                    if probe == "tim2-toggle" && error.kind() == std::io::ErrorKind::NotFound =>
-                {
-                    // Older reference bundles contain only the PWM run.
-                }
-                Err(error) => panic!("cannot read {probe} reference: {error}"),
-            }
-        }
+        assert_eq!(
+            data,
+            reference::read(format!("{probe}.{probe}.bin")),
+            "{probe}"
+        );
         fs::remove_dir_all(directory).unwrap();
     }
 }
@@ -256,12 +230,7 @@ fn long_multiply_guest_checks_all_output_pairs_and_source_aliases() {
         .flat_map(|i| machine.read32(0x20018800 + i * 4).unwrap().to_le_bytes())
         .collect();
     long_multiply_probe::check(&data).unwrap();
-    if let Some(path) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
-        long_multiply_probe::check(
-            &fs::read(PathBuf::from(path).join("long-multiply.long-multiply.bin")).unwrap(),
-        )
-        .unwrap();
-    }
+    long_multiply_probe::check(&reference::read("long-multiply.long-multiply.bin")).unwrap();
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -275,9 +244,7 @@ fn psr_guest_checks_masked_alias_writes_and_unprivileged_exception_preservation(
         .flat_map(|i| machine.read32(0x20018000 + i * 4).unwrap().to_le_bytes())
         .collect();
     psr_probe::check(&data).unwrap();
-    if let Some(path) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
-        psr_probe::check(&fs::read(PathBuf::from(path).join("psr.psr.bin")).unwrap()).unwrap();
-    }
+    psr_probe::check(&reference::read("psr.psr.bin")).unwrap();
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -292,16 +259,10 @@ fn saturation_guest_executes_all_register_pairs_including_lr() {
         .flat_map(|i| machine.read32(0x20018400 + i * 4).unwrap().to_le_bytes())
         .collect();
     saturation_probe::check(&data).unwrap();
-    if let Some(path) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
-        let path = PathBuf::from(path);
-        saturation_probe::check(&fs::read(path.join("saturation.saturation.bin")).unwrap())
-            .unwrap();
-        let error = saturation_probe::check(
-            &fs::read(path.join("saturation-psr-control.saturation.bin")).unwrap(),
-        )
+    saturation_probe::check(&reference::read("saturation.saturation.bin")).unwrap();
+    let error = saturation_probe::check(&reference::read("saturation-psr-control.saturation.bin"))
         .unwrap_err();
-        assert!(error.contains("register 14 actual 0xa8000000"));
-    }
+    assert!(error.contains("register 14 actual 0xa8000000"));
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -315,10 +276,7 @@ fn fixed_guest_executes_signed_unsigned_scaling_and_register_preservation() {
         .flat_map(|i| machine.read32(0x20018800 + i * 4).unwrap().to_le_bytes())
         .collect();
     fixed_probe::check(&data).unwrap();
-    if let Some(path) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
-        fixed_probe::check(&fs::read(PathBuf::from(path).join("fixed.fixed.bin")).unwrap())
-            .unwrap();
-    }
+    fixed_probe::check(&reference::read("fixed.fixed.bin")).unwrap();
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -332,15 +290,12 @@ fn half_guest_executes_storage_formats_and_direct_double_rounding() {
         .flat_map(|i| machine.read32(0x20018c00 + i * 4).unwrap().to_le_bytes())
         .collect();
     half_probe::check(&data).unwrap();
-    if let Some(path) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
-        let path = PathBuf::from(path);
-        half_probe::check(&fs::read(path.join("half.half.bin")).unwrap()).unwrap();
-        half_probe::check_legacy_double(
-            &fs::read(path.join("half-double-control.half.bin")).unwrap(),
-            &fs::read(path.join("half-double-control.half-site.bin")).unwrap(),
-        )
-        .unwrap();
-    }
+    half_probe::check(&reference::read("half.half.bin")).unwrap();
+    half_probe::check_legacy_double(
+        &reference::read("half-double-control.half.bin"),
+        &reference::read("half-double-control.half-site.bin"),
+    )
+    .unwrap();
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -354,12 +309,8 @@ fn instruction_clock_tracks_progress_inside_a_literal_itcm_sequence() {
         .flat_map(|i| machine.read32(0x20019000 + i * 4).unwrap().to_le_bytes())
         .collect();
     instruction_clock_probe::check(&data).unwrap();
-    if let Some(path) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
-        instruction_clock_probe::check(
-            &fs::read(PathBuf::from(path).join("instruction-clock.instruction-clock.bin")).unwrap(),
-        )
+    instruction_clock_probe::check(&reference::read("instruction-clock.instruction-clock.bin"))
         .unwrap();
-    }
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -383,10 +334,7 @@ fn systick_guest_checks_both_sources_against_the_independent_dwt_clock() {
         .flat_map(|i| m.read32(0x20019f00 + i * 4).unwrap().to_le_bytes())
         .collect();
     systick_probe::check(&data).unwrap();
-    if let Some(path) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
-        systick_probe::check(&fs::read(PathBuf::from(path).join("systick.systick.bin")).unwrap())
-            .unwrap();
-    }
+    systick_probe::check(&reference::read("systick.systick.bin")).unwrap();
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -808,8 +756,8 @@ fn compare(machine: &mut Machine, address: u32, count: u32, filename: &str) {
             assert_eq!(words[26] & 9, 8);
         }
     }
-    if let Some(reference) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
-        let data = fs::read(PathBuf::from(reference).join(filename)).unwrap();
+    {
+        let data = reference::read(filename);
         assert_eq!(data.len(), words.len() * 4, "{filename} reference length");
         for (i, b) in data.as_chunks::<4>().0.iter().enumerate() {
             // Renode omits ICSR pending fields in these fixtures. Verify the
@@ -1191,8 +1139,8 @@ fn architectural_guest_matches_reference_results() {
                 if eager { 360 } else { 144 }
             );
         }
-        if let Some(reference) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
-            let data = fs::read(PathBuf::from(reference).join(format!("{label}.cpu.bin"))).unwrap();
+        {
+            let data = reference::read(format!("{label}.cpu.bin"));
             assert_eq!(data.len(), words.len() * 4, "{label} reference length");
             for (i, b) in data.as_chunks::<4>().0.iter().enumerate() {
                 assert_eq!(

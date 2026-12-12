@@ -204,7 +204,7 @@ bus waits, exception entry and peripheral clocks. The CLI saves the selected
 policy in `report.txt`.
 
 Pair captures with the same ELF, board and input to measure the timing
-contribution to a discrepancy. See the [production example](rust-parity.md#instruction-pacing-control-v0250).
+contribution to a discrepancy. See the [instruction pacing check](rust-parity.md#instruction-pacing-control-v0250).
 
 ### Compare against Renode
 
