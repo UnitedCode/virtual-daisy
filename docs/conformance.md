@@ -605,6 +605,12 @@ register captures. The CR2 table instructs disabling before FFLUSH, while51.4.9
 explicitly describes enabled flushing. The word-level model flushes in either
 state and preserves sticky flags; it does not infer mid-frame transition timing.
 
+SAI RX exposes the 24-bit slot in the low bits of the data register. The C++
+libDaisy conversion sign-extends that field in firmware. At the empty TX
+watermark, the native runner services the first slot at the half-frame
+deadline so DMA can supply the second word. The reference runner keeps its
+frame-based timing. See [RM0433 §51.4.9](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743-753-and-stm32h750-value-line-advanced-arm-based-32-bit-mcus-stmicroelectronics.pdf#page=2252).
+
 An independent Rust guest checks the reset values, TX FLVL and MUTEDET via MMIO,
 then receives actual NVIC IRQ87 (exception103). Masked-NVIC and wrong-block-mask
 controls must fail the processor-written completion marker after successful

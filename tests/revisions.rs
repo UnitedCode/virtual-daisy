@@ -42,7 +42,7 @@ fn rev4_and_rev7_receive_on_b_and_transmit_on_a() {
     unsafe {
         daisy_sai_tick(&mut sai, 3);
     }
-    assert_eq!(sai.read(0x40).unwrap() as i32, -4_194_304);
+    assert_eq!(sai.read(0x40).unwrap(), 0x00c0_0000);
     assert_eq!(sai.read(0x40).unwrap(), 2_097_152);
     assert_eq!(unsafe { daisy_sai_requests(&mut sai) } & 1, 1);
     assert!(
@@ -137,7 +137,7 @@ fn pcm_input_uses_the_entire_signed_24_bit_range() {
         daisy_sai_tick(&mut sai, 3);
     }
     assert_eq!(sai.read(0x20).unwrap(), 0x007f_ffff);
-    assert_eq!(sai.read(0x20).unwrap() as i32, -8_388_608);
+    assert_eq!(sai.read(0x20).unwrap(), 0x0080_0000);
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn wm8731_line_mute_only_silences_its_selected_input_channel() {
         daisy_sai_tick(&mut sai, codec.read(0x100).unwrap());
     }
     assert_eq!(sai.read(0x20).unwrap(), 0);
-    assert_eq!(sai.read(0x20).unwrap() as i32, -2_097_152);
+    assert_eq!(sai.read(0x20).unwrap(), 0x00e0_0000);
 }
 
 #[test]

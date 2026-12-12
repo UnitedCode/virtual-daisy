@@ -599,6 +599,25 @@ fn full_duplex_dma_preserves_stereo_frame_order() {
 
 #[test]
 #[ignore = "requires rustup target add thumbv7em-none-eabihf"]
+fn empty_tx_watermark_gives_dma_time_to_feed_both_stereo_slots() {
+    let (directory, image) = guest_with_flags("audio_dma", &["--cfg", "empty_tx_fifo"]);
+    let mut machine = Machine::from_elf(Board::Rev5, &image).unwrap();
+    let signal: Vec<_> = (1..=1024)
+        .map(|i| [i as f32 / 4096., -(i as f32) / 8192.])
+        .collect();
+    machine.input(&signal).unwrap();
+    machine.run_until(10_000_000, 1_000_000).unwrap();
+    let output = machine.take_audio();
+    let stats = machine.audio_capture_stats();
+    assert_eq!((stats.underruns, stats.overruns), (0, 0));
+    assert!(output.len() > 600);
+    assert_eq!(output[..16], [[0., 0.]; 16]);
+    assert_eq!(output[16..], signal[..output.len() - 16]);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+#[ignore = "requires rustup target add thumbv7em-none-eabihf"]
 fn masked_tx_irq_delays_the_first_loopback_samples_then_recovers() {
     let input = loopback_input();
     let [unmasked, masked] = [&[][..], &["--cfg", "mask_tx"]].map(|flags| {

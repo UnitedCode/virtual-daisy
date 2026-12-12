@@ -20,6 +20,7 @@ pub struct Sai {
     input_position: f64,
     rx_resume: Option<usize>,
     tx_resume: Option<usize>,
+    first_transmitted_slot: Option<(u32, bool)>,
     last_transmitted: [u32; 2],
     mute_frames: u64,
 }
@@ -45,6 +46,7 @@ impl Default for Sai {
             input_position: 0.0,
             rx_resume: None,
             tx_resume: None,
+            first_transmitted_slot: None,
             last_transmitted: [0; 2],
             mute_frames: 0,
         }
@@ -108,9 +110,9 @@ impl Sai {
         }
     }
     fn packed(sample: f32) -> u32 {
-        // A serial 24-bit boundary saturates to the representable endpoints.
-        // The firmware's separate FBIPMAX limiter is not an ADC specification.
-        (sample.clamp(-1.0, 1.0 - 1.0 / 8_388_608.0) * 8_388_608.0) as i32 as u32
+        // SAI_xDR presents one right-aligned serial slot (RM0433 §51.4.9).
+        let word = (sample.clamp(-1.0, 1.0 - 1.0 / 8_388_608.0) * 8_388_608.0) as i32;
+        word as u32 & 0x00ff_ffff
     }
     fn unpacked(sample: u32) -> f32 {
         ((sample as i32) << 8 >> 8) as f32 / 8_388_608.0
@@ -195,6 +197,7 @@ impl Sai {
                 self.mute_frames = 0;
             } else {
                 self.tx_resume = None;
+                self.first_transmitted_slot = None;
             }
         }
         if [0x20, 0x40].contains(&offset) && usize::from(offset == 0x40) != self.rx_channel {
@@ -235,6 +238,35 @@ impl Sai {
             flags |= 1 << (1 - self.rx_channel);
         }
         flags
+    }
+
+    pub(crate) fn needs_first_tx_slot(&self) -> bool {
+        let channel = 1 - self.rx_channel;
+        self.first_transmitted_slot.is_none()
+            && self.registers[1 + channel * 8] & (3 << 16) == 3 << 16
+            && self.registers[2 + channel * 8] & 7 == 0
+            && !self.mono(channel)
+    }
+
+    pub(crate) fn service_first_tx_slot(&mut self) {
+        self.first_transmitted_slot = Some(self.transmit_slot(0));
+    }
+
+    pub(crate) fn discard_first_tx_slot(&mut self) {
+        self.first_transmitted_slot = None;
+    }
+
+    fn transmit_slot(&mut self, slot: usize) -> (u32, bool) {
+        if self.tx_resume.is_some_and(|failed| failed != slot) {
+            return (0, false);
+        }
+        if let Some(value) = self.tx.pop_front() {
+            self.tx_resume = None;
+            return (value, false);
+        }
+        self.tx_resume = Some(slot);
+        self.registers[6 + (1 - self.rx_channel) * 8] |= 1;
+        (0, true)
     }
     #[cfg(test)]
     pub fn tick(&mut self, codec_active: bool) {
@@ -321,6 +353,7 @@ impl Sai {
         }
         let mut transmitted = [0; 2];
         let mut underrun = false;
+        let first_slot = self.first_transmitted_slot.take();
         for slot in 0..2 {
             if self.registers[1 + (1 - self.rx_channel) * 8] & (1 << 16) == 0 {
                 break;
@@ -329,20 +362,16 @@ impl Sai {
                 transmitted[1] = transmitted[0];
                 continue;
             }
-            if self.tx_resume.is_some_and(|failed| failed != slot) {
-                continue;
-            }
-            if let Some(value) = self.tx.pop_front() {
-                transmitted[slot] = value;
-                self.tx_resume = None;
+            let (word, missing) = if slot == 0 {
+                first_slot.unwrap_or_else(|| self.transmit_slot(slot))
             } else {
-                self.tx_resume = Some(slot);
-                underrun = true;
-            }
+                self.transmit_slot(slot)
+            };
+            transmitted[slot] = word;
+            underrun |= missing;
         }
         if underrun {
             self.underruns += 1;
-            self.registers[6 + (1 - self.rx_channel) * 8] |= 1;
         }
         let tx_control = self.registers[2 + (1 - self.rx_channel) * 8];
         if self.registers[1 + (1 - self.rx_channel) * 8] & (1 << 16) != 0 && tx_control & 32 != 0 {

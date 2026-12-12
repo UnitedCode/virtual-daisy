@@ -25,7 +25,7 @@ fn wm8731_lrswap_changes_captured_dac_channels_without_swapping_adc_channels() {
             assert_eq!(
                 adc,
                 if ideal == 0 || frame >= 20 {
-                    [0x0040_0000, 0xffa0_0000]
+                    [0x0040_0000, 0x00a0_0000]
                 } else {
                     [0; 2]
                 }

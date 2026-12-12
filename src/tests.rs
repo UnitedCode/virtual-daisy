@@ -274,7 +274,7 @@ fn gpio_alternate_input_samples_the_pad_when_the_peripheral_releases_it() {
 }
 
 #[test]
-fn sai_stereo_sign_extension_fifo_prefill_and_codec_gate() {
+fn sai_stereo_right_alignment_fifo_prefill_and_codec_gate() {
     let mut sai = sai::Sai::default();
     sai.write(0xc, 63).unwrap();
     sai.input = vec![[-0.5, 0.25]; 2];
@@ -289,7 +289,7 @@ fn sai_stereo_sign_extension_fifo_prefill_and_codec_gate() {
     sai.write(4, (1 << 16) | (1 << 17) | (6 << 5) | 1).unwrap();
     sai.tick(true);
     assert_eq!(sai.output[0], [-0.5, 0.25]);
-    assert_eq!(sai.read(0x20).unwrap() as i32, -4_194_304);
+    assert_eq!(sai.read(0x20).unwrap(), 0x00c0_0000);
     assert_eq!(sai.read(0x20).unwrap(), 2_097_152);
     assert!(sai.read(0x20).is_err());
     sai.write(0x40, 123).unwrap();

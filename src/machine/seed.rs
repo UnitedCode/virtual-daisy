@@ -108,6 +108,7 @@ pub struct Seed {
     fraction: u128,
     rate: Rate,
     next_audio: Option<u64>,
+    next_tx_slot: Option<u64>,
     sample_rate: Option<Rate>,
     audio_capture: AudioCaptureStats,
     pub(super) audio_frame_span_ns: Option<(u64, u64)>,
@@ -195,6 +196,7 @@ impl Seed {
                 denominator: 1,
             },
             next_audio: None,
+            next_tx_slot: None,
             sample_rate: None,
             audio_capture: AudioCaptureStats::default(),
             audio_frame_span_ns: None,
@@ -327,6 +329,7 @@ impl Seed {
         };
         self.fraction = 0;
         self.next_audio = None;
+        self.next_tx_slot = None;
         self.sample_rate = None;
         self.sync_memory()?;
         Ok(())
@@ -453,6 +456,12 @@ impl Seed {
                 until_poll = RENODE_PERIPHERAL_POLL_NS;
             }
         }
+        if let Some(slot) = self
+            .next_tx_slot
+            .filter(|&slot| self.now < slot && slot < end)
+        {
+            self.advance_peripherals(slot)?;
+        }
         self.advance_peripherals(end)
     }
     fn advance_peripherals(&mut self, end: u64) -> Result<(), Error> {
@@ -518,6 +527,7 @@ impl Seed {
                 self.pump_dma()?;
             }
         }
+        self.service_tx_slot()?;
         self.pump_dma()?;
         if !self.functional
             || self
@@ -527,6 +537,29 @@ impl Seed {
                 .is_some_and(|t| t <= self.now)
         {
             self.update_carrier()?;
+        }
+        Ok(())
+    }
+
+    fn service_tx_slot(&mut self) -> Result<(), &'static str> {
+        let sai = &mut self.peripherals.get_mut(&0x40015800).unwrap().1.sai;
+        self.next_tx_slot = None;
+        if self.next_audio.is_none() {
+            sai.discard_first_tx_slot();
+            return Ok(());
+        }
+        // At the empty watermark DMA fills only one FIFO word. Clock the
+        // first stereo slot separately so DMA can refill before the second.
+        if self.last_reported_cpu_time.is_none() && sai.needs_first_tx_slot() {
+            let Some(delay) = self.clock.clocks().audio_midpoint_ns() else {
+                return Ok(());
+            };
+            if delay == 0 {
+                sai.service_first_tx_slot();
+            } else {
+                self.next_tx_slot =
+                    Some(self.now.checked_add(delay).ok_or("SAI deadline overflow")?);
+            }
         }
         Ok(())
     }
@@ -601,6 +634,9 @@ impl Seed {
         }
         // The SAI deadline is read without mutating FIFO state.
         if let Some(next) = self.next_audio {
+            ns = ns.min(next.saturating_sub(self.now).max(1));
+        }
+        if let Some(next) = self.next_tx_slot {
             ns = ns.min(next.saturating_sub(self.now).max(1));
         }
         // Invert synchronize's accumulated phase, rather than starting a new
