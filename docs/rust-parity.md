@@ -389,19 +389,19 @@ rustup target add thumbv7em-none-eabihf
 cargo test --locked --release --test arm_guests -- --ignored
 ```
 
-For a fresh cross-backend comparison, run the reference `cpu` command with an
-explicit runtime, output directory, firmware ELF and board profile (see
-[reference setup](reference-runner.md)), then:
+These tests compare against the checked-in Renode results by default. For a
+fresh comparison, follow the [reference capture guide](reference-runner.md#refresh-captures).
 
 ```sh
 VIRTUAL_DAISY_REFERENCE=/path/to/reference-results \
   cargo test --locked --release --test arm_guests -- --ignored
 ```
 
-The original hand-generated Thumb programs need no ARM compiler:
+The original hand-generated Thumb programs and the two frozen audio guests
+run with the Rust host toolchain:
 
 ```sh
-cargo test --locked --test rust_probes
+cargo test --locked --test rust_probes --test reference_audio
 ```
 
 Use the reference runner's `probe` command for those captures, then set
@@ -860,7 +860,7 @@ The corrected reference completes with zero FIFO errors. Its 4,995 frames
 match the same first 4,995 Rust frames at their original sample indices. Rust
 produces one additional frame. The ARM regression also checks the 16-frame
 delay, both channels and zero CPU and FIFO errors. See the
-[loopback commands](reference-runner.md#model-regression-checks).
+[loopback commands](reference-runner.md#compare-stereo-loopback).
 
 ### Renode audio capture across resets (v0.2.45)
 

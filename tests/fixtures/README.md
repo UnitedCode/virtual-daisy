@@ -1,4 +1,15 @@
-# Captured negative controls
+# Regression captures
+
+The files in `reference/` come from [reference capture run 48992824145](https://github.com/UnitedCode/virtual-daisy/actions/runs/48992824145).
+The workflow built Virtual Daisy v0.3.1 at commit
+`0163704fec703369c78de0f81c9e167177e3aa5c` with Renode 1.17.0 and adapter 19.
+
+The register captures cover CPU, timer, bus, memory, flash and NOR probes.
+The masked transmit and reset loopbacks each keep the exact ARM ELF, the
+Renode PCM WAV and its frame timestamps. Both use `loopback/input.wav`.
+See the [capture guide](../../docs/reference-runner.md) for the procedure.
+
+## Captured negative controls
 
 `uncached_fetch_legacy_reference.bin` is the 128-byte instruction-clock result
 from the v0.2.23 reference service policy, using native adapter 16 and the new
@@ -25,7 +36,8 @@ The guest only advances on later explicit events and does not finish. The
 saved capture must fail the gate. The adapter now negates the callback's
 "target nonsecure" boolean before passing it to `SecurityBanked.Get(secure)`.
 The guest, stimuli and checker remain in `guests/events.rs`,
-`tests/arm_guests.rs`, `bridge/DaisyHost.cs` and `src/events_probe.rs`.
+`tests/arm_guests.rs` and `src/events_probe.rs`. The reference driver is in
+the [v0.3.1 archive](https://github.com/UnitedCode/virtual-daisy/blob/v0.3.1/bridge/DaisyHost.cs).
 
 
 `unprivileged_legacy_native.bin` is the 2,432-byte ARM guest capture from released

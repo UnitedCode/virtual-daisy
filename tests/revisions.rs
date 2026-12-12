@@ -82,8 +82,8 @@ fn users_can_inspect_the_board_codec_and_sai_wiring_before_booting() {
 fn selecting_a_codec_that_is_not_on_the_board_is_rejected_before_boot() {
     let output = Command::new(env!("CARGO_BIN_EXE_virtual-daisy"))
         .args([
-            "capture",
-            "/missing/renode",
+            "emulate",
+            "--out",
             "/missing/results",
             "--board",
             "rev7",
@@ -172,8 +172,8 @@ fn wm8731_line_mute_only_silences_its_selected_input_channel() {
 fn a_functional_model_cannot_certify_hardware_equivalence() {
     let output = Command::new(env!("CARGO_BIN_EXE_virtual-daisy"))
         .args([
-            "capture",
-            "/missing/renode",
+            "emulate",
+            "--out",
             "/missing/results",
             "--board",
             "rev5",

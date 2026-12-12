@@ -9,6 +9,6 @@ licensed under Apache-2.0 WITH LLVM-exception. Its upstream license is included
 in the dependency's source distribution. See
 https://github.com/rust-lang/rustc_apfloat for source and attribution.
 
-The optional Renode runner downloads upstream Renode infrastructure and tlib.
-Their licenses remain with the downloaded sources and runtime. The MIT license
-for Virtual Daisy does not replace those licenses.
+The checked-in reference captures were generated with the archived Virtual Daisy
+v0.3.1 runner and Renode. The Renode infrastructure and tlib licenses accompany
+the upstream sources and runtime used by that release.

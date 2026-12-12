@@ -2,15 +2,11 @@
 //! Execute the original reference runner's Thumb fixtures on the Rust host.
 use virtual_daisy::{board::Board, machine::Machine};
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-#[allow(dead_code)]
-#[path = "../src/grade.rs"]
-mod grade;
-#[allow(dead_code)]
-#[path = "../src/probe.rs"]
+#[path = "support/thumb_probes.rs"]
 mod probe;
-#[allow(dead_code)]
-#[path = "../src/storage_probe.rs"]
+#[path = "support/reference.rs"]
+mod reference;
+#[path = "support/storage_probe.rs"]
 mod storage_probe;
 
 // Put unchanged generated instructions and initial physical memory in ELF load
@@ -62,14 +58,11 @@ fn counter(m: &Machine, key: &str) -> u64 {
         .unwrap()
 }
 fn reference(actual: &[u32], filename: &str, timing_words: &[usize]) {
-    if let Some(directory) = std::env::var_os("VIRTUAL_DAISY_REFERENCE") {
-        let path = std::path::PathBuf::from(directory).join(filename);
-        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        assert_eq!(bytes.len(), actual.len() * 4, "{filename} length");
-        for (i, (&a, b)) in actual.iter().zip(bytes.as_chunks::<4>().0).enumerate() {
-            if !timing_words.contains(&i) {
-                assert_eq!(a, u32::from_le_bytes(*b), "{filename} word {i}");
-            }
+    let bytes = reference::read(filename);
+    assert_eq!(bytes.len(), actual.len() * 4, "{filename} length");
+    for (i, (&a, b)) in actual.iter().zip(bytes.as_chunks::<4>().0).enumerate() {
+        if !timing_words.contains(&i) {
+            assert_eq!(a, u32::from_le_bytes(*b), "{filename} word {i}");
         }
     }
 }

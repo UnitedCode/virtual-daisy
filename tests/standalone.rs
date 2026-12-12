@@ -10,6 +10,13 @@ fn run(args: &[&str]) -> std::process::Output {
 
 #[test]
 fn firmware_must_be_supplied_instead_of_building_a_parent_project() {
+    let result = run(&["emulate", "--out", "/missing/output", "--board", "rev5"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("emulate requires --elf"));
+}
+
+#[test]
+fn retired_reference_commands_point_to_the_archived_tool() {
     let result = run(&[
         "capture",
         "/missing/runtime",
@@ -18,19 +25,21 @@ fn firmware_must_be_supplied_instead_of_building_a_parent_project() {
         "rev5",
     ]);
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("Supply --elf PATH"));
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("v0.3.1"));
+    assert!(stderr.contains("emulate"));
 }
 
 #[test]
-fn explicit_elf_overrides_the_environment_and_rejects_non_elf_input() {
+fn invalid_firmware_elf_is_rejected() {
     let path =
         std::env::temp_dir().join(format!("virtual-daisy-invalid-{}.elf", std::process::id()));
     fs::write(&path, b"not firmware").unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_virtual-daisy"))
         .env("VIRTUAL_DAISY_ELF", "/missing/firmware.elf")
         .args([
-            "capture",
-            "/missing/runtime",
+            "emulate",
+            "--out",
             "/missing/output",
             "--board",
             "rev5",
@@ -41,7 +50,7 @@ fn explicit_elf_overrides_the_environment_and_rejects_non_elf_input() {
         .unwrap();
     fs::remove_file(path).unwrap();
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("Firmware is not an ELF"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("ELF"));
 }
 
 #[test]
