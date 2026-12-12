@@ -1259,7 +1259,7 @@ fn physical_codec_profiles_preserve_stereo_and_clock_frames() {
         );
         let dr = 0x40015820 + rx * 32;
         assert_eq!(m.read32(dr).unwrap(), 0x00400000);
-        assert_eq!(m.read32(dr).unwrap(), 0xffa00000);
+        assert_eq!(m.read32(dr).unwrap(), 0x00a00000);
     }
 }
 

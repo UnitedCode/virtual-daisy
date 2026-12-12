@@ -284,12 +284,12 @@ fn receive_overrun_preserves_queued_words_and_resumes_at_the_failed_slot() {
     );
     assert_eq!(sai.read(0x20).unwrap(), 0); // L0
     tick(&mut sai); // L5 fits; R5 overruns, remember slot1.
-    assert_eq!(sai.read(0x20).unwrap(), 0xfff80000); // R0
+    assert_eq!(sai.read(0x20).unwrap(), 0x00f80000); // Right-aligned negative R0.
     tick(&mut sai); // Skip L6 even though one word is free, then accept R6.
     let words: Vec<_> = (0..8).map(|_| sai.read(0x20).unwrap()).collect();
     assert_eq!(
         words,
-        [0x80000, 0xfff00000, 0x100000, 0xffe80000, 0x180000, 0xffe00000, 0x280000, 0xffc80000]
+        [0x80000, 0xf00000, 0x100000, 0xe80000, 0x180000, 0xe00000, 0x280000, 0xc80000]
     );
 }
 

@@ -387,6 +387,18 @@ impl ClockTree {
             .map(Some)
             .map_err(|_| "audio deadline too large")
     }
+
+    pub(crate) fn audio_midpoint_ns(&self) -> Option<u64> {
+        let rate = self.last_rate?;
+        let midpoint = u128::from(rate.denominator) * 500_000_000;
+        u64::try_from(
+            midpoint
+                .saturating_sub(self.phase)
+                .div_ceil(u128::from(rate.numerator)),
+        )
+        .ok()
+    }
+
     pub fn advance(&mut self, cr1: u32, frcr: u32, nanoseconds: u64) -> Result<u32, &'static str> {
         let start = self.audio_observations.elapsed_ns;
         self.audio_observations.elapsed_ns += u128::from(nanoseconds);

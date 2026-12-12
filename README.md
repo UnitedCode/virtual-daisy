@@ -9,7 +9,7 @@ audio. The same commands work locally and in CI.
 Install [Rust](https://rustup.rs/), then install Virtual Daisy:
 
 ```sh
-cargo install --git https://github.com/UnitedCode/virtual-daisy --tag v0.3.0 --locked
+cargo install --git https://github.com/UnitedCode/virtual-daisy --tag v0.3.1 --locked
 virtual-daisy profiles
 virtual-daisy emulate --board rev5 --elf /path/to/firmware.elf \
   --duration-ms 100 --out results/capture

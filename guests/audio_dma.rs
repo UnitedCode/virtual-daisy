@@ -41,7 +41,8 @@ extern "C" fn Reset() -> ! {
         write(block + 0x10, 0x30180);
     }
     write(SAI + 8, 0); // RX request at one word.
-    write(SAI + 0x28, 3); // TX request below six words.
+    // libDaisy uses the empty watermark. The regular DMA probe uses six words.
+    write(SAI + 0x28, if cfg!(empty_tx_fifo) { 0 } else { 3 });
     for slot in 0..RING_WORDS {
         write(TX_RING + slot * 4, 0);
     }

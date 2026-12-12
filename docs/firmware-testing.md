@@ -52,7 +52,9 @@ with virtual nanosecond timestamps. If your ELF has a SEGGER RTT control
 block, add `--expect-rtt "ready"` to turn a message into a test gate.
 
 **Stereo audio.** Provide a WAV with `--input test.wav --resample-input`.
-Firmware configures the codec and SAI. Check `audio.wav` and the FIFO
+Electro-Smith's [Seed bypass example](https://github.com/daisyaudio/DaisyExamples/tree/728e93d2fa213df4e2b74160fa02f0f146fede87/seed/bypass)
+is a short C++ loopback. Give it at least 360 virtual ms for board setup and
+audio. Check `audio.wav` and the FIFO
 counters in `report.txt`. Keep a known-good capture from your firmware
 and use the [WAV comparator](rust-parity.md#reproduce) in CI if it should
 reproduce the same frame count and samples.
