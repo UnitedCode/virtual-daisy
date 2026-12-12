@@ -1,5 +1,4 @@
 //! Run the unmodified production ELF on a functional virtual Daisy.
-mod autotune_check;
 mod bus_probe;
 mod conformance;
 mod core;
@@ -10,14 +9,13 @@ mod events_probe;
 mod fetch_probe;
 #[path = "../cpu/fixtures/fixed_probe.rs"]
 mod fixed_probe;
+#[cfg(feature = "rust-host")]
+mod gpio_input;
 mod grade;
 mod guest;
 #[path = "../cpu/fixtures/half_probe.rs"]
 mod half_probe;
 mod instruction_clock_probe;
-#[cfg(feature = "rust-host")]
-mod keyboard_native;
-mod level_check;
 #[path = "../cpu/fixtures/long_multiply_probe.rs"]
 mod long_multiply_probe;
 mod platform;
@@ -25,15 +23,12 @@ mod probe;
 #[path = "../cpu/fixtures/psr_probe.rs"]
 mod psr_probe;
 mod rcc_gates_probe;
-#[cfg(feature = "rust-host")]
-mod rtt;
 mod sai_probe;
 #[path = "../cpu/fixtures/saturation_probe.rs"]
 mod saturation_probe;
 mod sdram_probe;
 #[cfg(feature = "rust-host")]
 mod serial_input;
-mod settings_probe;
 mod source_archive;
 mod storage_probe;
 mod systick_probe;
@@ -57,15 +52,11 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const RATE: u32 = 48014;
 #[derive(PartialEq)]
 enum RunMode {
-    Full,
     Probes,
     Timing,
-    Startup,
     Storage,
     Cpu,
-    Settings,
     Capture,
-    Keyboard,
 }
 
 fn checked(command: &mut Command) -> Result<()> {
@@ -283,113 +274,12 @@ impl Host<'_> {
                 "VIRTUAL_DAISY_INFRASTRUCTURE",
                 self.managed.join("Infrastructure.dll"),
             );
-        if fault == "settings" {
-            command
-                .arg(self.directory.join("settings.stimulus"))
-                .env("VIRTUAL_DAISY_AUDIO_STEPS", "300");
-        }
-        if fault.starts_with("keyboard") {
-            command.arg(input);
-        }
         bounded_with_limit(
             &mut command,
             &self.directory.join(format!("{label}.host.log")),
-            reference_wall_limit(if fault.starts_with("keyboard") || fault == "settings" {
-                600
-            } else {
-                180
-            })?,
+            reference_wall_limit(180)?,
         )?;
         grade::execution_evidence(&capture)?;
-        if fault.starts_with("keyboard") {
-            let log = fs::read_to_string(grade::artifact(&capture, ".log"))?;
-            virtual_daisy::keyboard::validate_log(&log)
-                .map_err(|e| format!("Unsupported keyboard emulation: {e}"))?;
-            let rtt = fs::read_to_string(grade::artifact(&capture, ".rtt"))?;
-            if !fs::read_to_string(grade::artifact(&capture, ".host.log"))?.contains("PC:") {
-                return Err("Missing keyboard CPU progress evidence".into());
-            }
-            if !rtt.contains("keyboard_keyboard ready:")
-                || ["panicked", "HardFault"].iter().any(|s| rtt.contains(s))
-            {
-                return Err("Keyboard did not complete startup cleanly".into());
-            }
-            return Ok(capture);
-        }
-        if ![
-            "capture",
-            "architecture",
-            "runtime-fault",
-            "flash",
-            "flash-wait-fault",
-            "timing",
-            "systick",
-            "systick-core-control",
-            "instruction-clock",
-            "instruction-clock-control",
-            "instruction-clock-coarse-control",
-            "tim2-pwm",
-            "tim2-toggle",
-            "rcc-gates",
-            "half",
-            "half-double-control",
-            "fixed",
-            "long-multiply",
-            "saturation",
-            "saturation-psr-control",
-            "events",
-            "events-noop-control",
-            "unprivileged",
-            "psr",
-            "dsb-fault",
-            "entry-fault",
-            "wait-irq",
-            "wait-irq-fault",
-            "wait-irq-target",
-            "storage",
-            "storage-irq-fault",
-            "storage-data-fault",
-            "storage-timer-fault",
-            "cpu",
-            "cpu-div-fault",
-            "cpu-align-fault",
-            "cpu-lazy-fault",
-            "cpu-ram",
-            "cpu-eager",
-            "cpu-eager-ram",
-            "bus",
-            "bus-dma-valid",
-            "bus-dma-disable",
-            "bus-dma-abort",
-            "bus-dma-range",
-            "bus-fault-control",
-            "fetch",
-            "fetch-prefix-control",
-            "transition-late",
-            "transition-tail",
-            "transition-equal",
-            "transition-nested",
-            "transition-return",
-            "transition-fp",
-            "transition-psp",
-            "transition-fp-psp",
-            "transition-late-control",
-            "transition-tail-control",
-            "vector",
-            "vector-cached",
-            "vector-enabled",
-            "vector-noerror",
-            "sdram",
-            "sdram-irq-control",
-            "sdram-port-control",
-            "sai",
-            "sai-irq-control",
-            "sai-mask-control",
-        ]
-        .contains(&fault)
-        {
-            grade::boot_evidence(&capture)?;
-        }
         Ok(capture)
     }
 }
@@ -843,8 +733,6 @@ fn run(
         "capture-summary.txt",
         "summary.txt",
         "probe-summary.txt",
-        "startup-summary.txt",
-        "settings-summary.txt",
         "storage-summary.txt",
         "cpu-summary.txt",
     ] {
@@ -922,27 +810,6 @@ fn run(
         format!("{sha}  firmware.elf\nsource={}\n", elf.display()),
     )?;
     platform::prepare(&renode, &directory, &library, board)?;
-    if mode == RunMode::Keyboard {
-        let path = directory.join("daisy.repl");
-        let text = fs::read_to_string(&path)?;
-        let text = text.replace(
-            "usart1: UART.STM32F7_USART @",
-            "usart1: Miscellaneous.DaisyKeyboardUart @",
-        );
-        let text = text.replace(
-            "    frequency: 200000000\n    IRQ -> exti@26",
-            &format!(
-                "    frequency: 200000000\n    libraryPath: \"{}\"\n    rcc: rcc\n    IRQ -> exti@26",
-                virtual_daisy::host::repl_path(&library)?
-            ),
-        );
-        if !text.contains("usart1: Miscellaneous.DaisyKeyboardUart @")
-            || !text.contains("    rcc: rcc\n    IRQ -> exti@26")
-        {
-            return Err("Keyboard UART platform replacement failed".into());
-        }
-        fs::write(path, text)?;
-    }
     let managed = directory.join("managed");
     fs::create_dir_all(&managed)?;
     checked(
@@ -980,14 +847,10 @@ fn run(
         ideal_line,
         match mode {
             RunMode::Capture => "capture",
-            RunMode::Keyboard => "keyboard",
-            RunMode::Full => "full",
             RunMode::Probes => "probes",
             RunMode::Timing => "timing",
-            RunMode::Startup => "startup",
             RunMode::Storage => "storage",
             RunMode::Cpu => "cpu",
-            RunMode::Settings => "settings",
         },
     )?;
     let tone = directory.join("tone.f32le");
@@ -1002,27 +865,6 @@ fn run(
         board,
         ideal_line,
     };
-    if mode == RunMode::Keyboard {
-        let scenario = input_wav.ok_or("Keyboard mode requires a scenario CSV")?;
-        let scenario = fs::canonicalize(scenario)?;
-        let capture = host.boot(
-            "keyboard",
-            &scenario,
-            if env::var_os("VIRTUAL_DAISY_UART_INSTANT").is_some_and(|v| v == "1") {
-                "keyboard-instant"
-            } else {
-                "keyboard"
-            },
-        )?;
-        if grade::counter(&grade::artifact(&capture, ".keyboard.txt"), "scans")? < 10 {
-            return Err("Keyboard firmware did not start scanning".into());
-        }
-        if fs::read(elf)? != firmware {
-            return Err("Keyboard firmware ELF changed during execution".into());
-        }
-        println!("Keyboard scenario executed. See {}.keyboard.txt; hardware causality remains unverified.",capture.display());
-        return Ok(());
-    }
     if mode == RunMode::Capture {
         let input = if let Some(source) = input_wav {
             let raw = directory.join("user.f32le");
@@ -1041,25 +883,7 @@ fn run(
         print!("{summary}");
         return Ok(());
     }
-    if mode == RunMode::Settings {
-        return settings_probe::run(&host, &silence);
-    }
-    if mode == RunMode::Startup {
-        let capture = host.boot("startup", &tone, "startup")?;
-        grade::boot_evidence(&capture)?;
-        if fs::read(elf)? != firmware || fs::read(directory.join("firmware.elf"))? != firmware {
-            return Err("Firmware changed during startup check".into());
-        }
-        let elapsed = grade::counter(
-            &grade::artifact(&capture, ".startup-time.txt"),
-            "elapsed_ns",
-        )?;
-        let summary = format!("Production firmware startup passed at {elapsed} virtual ns; ARM probes and full audio/fault suites NOT RUN\n");
-        fs::write(directory.join("startup-summary.txt"), &summary)?;
-        print!("{summary}");
-        return Ok(());
-    }
-    if matches!(mode, RunMode::Cpu | RunMode::Probes | RunMode::Full) {
+    if matches!(mode, RunMode::Cpu | RunMode::Probes) {
         cpu_checks(&host, &tone)?;
     }
     if mode == RunMode::Cpu {
@@ -1271,104 +1095,12 @@ fn run(
         grade::artifact(&broken, ".interrupt-negative.txt"),
         format!("wait_preemption_bypass=caught\n{error}\n"),
     )?;
-    if mode != RunMode::Full {
-        if fs::read(elf)? != firmware || fs::read(directory.join("firmware.elf"))? != firmware {
-            return Err("Firmware changed during the probe run".into());
-        }
-        let summary = if mode == RunMode::Timing {
-            "ARM writeback/exception timing probes passed; legacy cache/flash probes and production audio NOT RUN\n"
-        } else {
-            "ARM CPU faults/FPU, cache, internal/external flash, mapped execution and writeback/exception probes passed; production firmware/audio NOT RUN\n"
-        };
-        fs::write(directory.join("probe-summary.txt"), summary)?;
-        print!("{summary}");
-        return Ok(());
-    }
-    let baseline = host.boot("baseline", &tone, "none")?;
-    let report = grade::check(&baseline)?;
-    for counter in [
-        "cpu_bus_wait_ns",
-        "fabric_completed",
-        "dma_bus_wait_yields",
-        "flash_buffer_hits",
-        "vector_reads",
-        "vector_cache_hits",
-    ] {
-        if grade::counter(&grade::artifact(&baseline, ".memory.txt"), counter)? == 0 {
-            return Err(format!("Production boot did not exercise {counter}").into());
-        }
-    }
-    if grade::counter(&grade::artifact(&baseline, ".dma.txt"), "contested_grants")? == 0 {
-        return Err("Production boot did not exercise simultaneous DMA arbitration".into());
-    }
-    if board == Board::Rev5 && !ideal_line {
-        grade::check(&host.boot("codec-line", &tone, "ideal-line")?)?;
-    }
-    for (label, input, fault) in [
-        ("silent-input", &silence, "none"),
-        ("lost-rx-dma", &tone, "drop-rx"),
-    ] {
-        let capture = host.boot(label, input, fault)?;
-        let failures = grade::failures(&capture)?;
-        if !failures.iter().any(|failure| failure.contains("RMS")) {
-            return Err(format!(
-                "Negative control {label} did not fail the RMS criterion: {failures:?}"
-            )
-            .into());
-        }
-        if label == "lost-rx-dma" && grade::stat(&capture, "overruns")? == 0 {
-            return Err("Lost RX requests did not produce FIFO overrun evidence".into());
-        }
-    }
-    let cache_fault = host.boot("cacheable-dma", &tone, "cacheable-dma")?;
-    if grade::failures(&cache_fault)?.is_empty() {
-        return Err("Cacheable DMA fault did not corrupt the returned audio".into());
-    }
-    if grade::counter(
-        &grade::artifact(&cache_fault, ".memory.txt"),
-        "dma_cacheable_bytes",
-    )? == 0
-    {
-        return Err("Cache fault did not reach cacheable DMA memory".into());
-    }
-    let bus_fault = host.boot("dtcm-dma", &tone, "dtcm-dma")?;
-    if grade::failures(&bus_fault)?.is_empty() {
-        return Err("DMA TCM bus fault did not fail the audio gates".into());
-    }
-    let bus_stats = grade::artifact(&bus_fault, ".bus.txt");
-    if grade::counter(&bus_stats, "dma1_lisr")? & 8 == 0
-        || grade::counter(&bus_stats, "dma1_s0cr")? & 1 != 0
-    {
-        return Err("DMA bus fault missing TEIF or EN-clear evidence".into());
-    }
-    let contention = host.boot("bus-contention", &tone, "bus-contention")?;
-    if grade::failures(&contention)?.is_empty()
-        || (grade::stat(&contention, "overruns")? == 0
-            && grade::stat(&contention, "underruns")? == 0)
-    {
-        return Err("Competing bus traffic did not disrupt DMA/audio service".into());
-    }
-    if grade::counter(
-        &grade::artifact(&contention, ".memory.txt"),
-        "dma_bus_wait_yields",
-    )? == 0
-    {
-        return Err("Bus contention did not delay DMA completion".into());
-    }
-    if let Some(source) = input_wav {
-        let raw = directory.join("user.f32le");
-        wav_input(source, &raw)?;
-        host.boot("user", &raw, "none")?;
-    }
-    if fs::read(elf)? != firmware || fs::read(directory.join("firmware.elf"))? != firmware {
-        return Err("Firmware changed during the run".into());
-    }
-    let summary = format!("Production firmware ELF SHA256: {sha}\nBoard: {}\nAudio input boundary: {}\n{report}\nSilent-input negative control: caught by RMS gate\nLost RX DMA negative control: caught by RMS gate and FIFO overrun counter\nCacheable DMA negative control: caught by audio gates and cacheable DMA traffic counter\nDTCM DMA negative control: caught by audio gates, TEIF and cleared stream EN\nBus-contention negative control: caught by audio/FIFO gates and delayed DMA\nARM generated-code coherence: CPU/DMA, flash/RAM conflict and stale translation controls passed\nDisabled runtime-fetch negative control: caught by ARM result gate\nARM flash programming/erase: status, deferred completion, STM/STRD retries and stale I-cache checks passed\nFlash wait-bypass negative control: caught by CPU result gate\nARM dirty writeback/DSB: deferred shared-port completion and early-marker control passed\nARM exception entry/return: busy flash vector, single SRAM frame and wait-bypass control passed\nARM normal-load IRQ preemption: early handler, restarted load and blocked-preemption control passed\nCPU/DMA stalls: coupled functional service scenario; not cycle accurate\nSDRAM timing: row/bank/recovery, refresh priority, read-ahead and command service scenarios\nARM SDRAM rows, RCC reset, read-ahead and refresh IRQ48 with masked-IRQ/wrong-port controls: passed\nWM8731 ideal line stage: {}\nHardware equivalence: UNVERIFIED\nSilicon cache replacement/speculation, full store buffers, late arrival/tail-chain timing, pipeline overlap, calibrated CPU timing and complete codec response remain unfinished or unverified\n", board.description(),if ideal_line { "ideal-line" } else { "serial" },if board==Board::Rev5 { "gain/DC-removal and nominal 20/18-frame passband delay boot passed" } else { "not implemented for this codec" });
-    let summary=format!("{summary}ARM CPU divide/alignment/MPU/XN/NOCP faults, FPv5-D16 identification, f64 arithmetic and automatic/lazy TCM/SRAM frames: passed\nQSPI/FLASH data and instruction bus faults, escalation and DMA QSPI TC/TE/IRQ: passed\nARM late-arrival/tail-chain frame reuse, equal priority, genuine nesting, pending-return IRQ and disabled-feature controls: passed\n");
-    let summary = format!(
-        "{summary}ARM SAI reset/FIFO/mute IRQ87 with masked-NVIC/wrong-block controls: passed\n"
-    );
-    fs::write(directory.join("summary.txt"), &summary)?;
+    let summary = if mode == RunMode::Timing {
+        "ARM writeback and exception timing probes passed\n"
+    } else {
+        "ARM CPU, cache, flash, storage and peripheral probes passed\n"
+    };
+    fs::write(directory.join("probe-summary.txt"), summary)?;
     print!("{summary}");
     Ok(())
 }
@@ -1389,52 +1121,15 @@ fn cli_main() -> Result<()> {
     if args.first().is_some_and(|s| s == "emulate" || s == "demo") {
         return emulate::run(&args);
     }
-    #[cfg(feature = "rust-host")]
-    if args[0] == "keyboard-native" {
-        return keyboard_native::run(&args[1..]);
-    }
-    if args.len() == 2 && args[0] == "autotune-analyze" {
-        return autotune_check::analyze(Path::new(&args[1]));
-    }
-    if args.len() == 7 && args[0] == "autotune" {
-        return autotune_check::run(
-            Path::new(&args[1]),
-            Path::new(&args[2]),
-            Path::new(&args[3]),
-            Path::new(&args[4]),
-            Path::new(&args[5]),
-            Path::new(&args[6]),
-        );
-    }
-    if args.len() == 2 && args[0] == "levels-analyze" {
-        return level_check::analyze(Path::new(&args[1]));
-    }
-    if args.len() == 7 && args[0] == "levels" {
-        return level_check::run(
-            Path::new(&args[1]),
-            Path::new(&args[2]),
-            Path::new(&args[3]),
-            Path::new(&args[4]),
-            Path::new(&args[5]),
-            Path::new(&args[6]),
-        );
-    }
     if args.len() == 1 && args[0] == "profiles" {
         for board in virtual_daisy::board::Board::ALL {
             println!("{}", board.description());
         }
         return Ok(());
     }
-    if args.len() == 2 && args[0] == "grade" {
-        println!("{}", grade::check(Path::new(&args[1]))?);
-        return Ok(());
-    }
     if args.len() >= 3
-        && [
-            "capture", "run", "probe", "timing", "startup", "storage", "cpu", "settings",
-            "keyboard",
-        ]
-        .contains(&args[0].to_string_lossy().as_ref())
+        && ["capture", "probe", "timing", "storage", "cpu"]
+            .contains(&args[0].to_string_lossy().as_ref())
     {
         let mut elf = None;
         let mut board = None;
@@ -1496,8 +1191,8 @@ fn cli_main() -> Result<()> {
         let board = board.ok_or(
             "Select the physical board with --board rev4/rev5/rev7; there is no implicit codec",
         )?;
-        if args[0] != "run" && args[0] != "capture" && args[0] != "keyboard" && input.is_some() {
-            return Err("Input WAV replay requires run or capture mode".into());
+        if args[0] != "capture" && input.is_some() {
+            return Err("Input WAV replay requires capture mode".into());
         }
         if let Some(codec) = codec {
             board.validate_codec(codec)?;
@@ -1518,29 +1213,21 @@ fn cli_main() -> Result<()> {
             input,
             board,
             ideal_line,
-            if args[0] == "keyboard" {
-                RunMode::Keyboard
-            } else if args[0] == "capture" {
+            if args[0] == "capture" {
                 RunMode::Capture
-            } else if args[0] == "settings" {
-                RunMode::Settings
             } else if args[0] == "cpu" {
                 RunMode::Cpu
             } else if args[0] == "storage" {
                 RunMode::Storage
-            } else if args[0] == "startup" {
-                RunMode::Startup
             } else if args[0] == "timing" {
                 RunMode::Timing
-            } else if args[0] == "probe" {
-                RunMode::Probes
             } else {
-                RunMode::Full
+                RunMode::Probes
             },
             &elf,
         );
     }
-    Err("Usage: virtual-daisy capture|run|probe|timing|startup|storage|cpu|settings RENODE_RUNTIME OUTPUT_DIRECTORY --elf FIRMWARE.elf --board rev4|rev5|rev7 [--codec NAME] [--audio-boundary serial|ideal-line] [INPUT.wav]\n       virtual-daisy levels RENODE_RUNTIME PREPARED_DIRECTORY BEFORE.elf AFTER.elf VOCAL_48014.wav OUTPUT_DIRECTORY\n       virtual-daisy levels-analyze OUTPUT_DIRECTORY\n       virtual-daisy autotune RENODE_RUNTIME PREPARED_DIRECTORY BEFORE.elf AFTER.elf VOCAL_48014.wav OUTPUT_DIRECTORY\n       virtual-daisy autotune-analyze OUTPUT_DIRECTORY\n       virtual-daisy profiles\n       virtual-daisy grade CAPTURE_PREFIX".into())
+    Err("Usage: virtual-daisy capture|probe|timing|storage|cpu RENODE_RUNTIME OUTPUT_DIRECTORY --elf FIRMWARE.elf --board rev4|rev5|rev7 [--codec NAME] [--audio-boundary serial|ideal-line] [INPUT.wav]\n       virtual-daisy emulate --help\n       virtual-daisy profiles".into())
 }
 
 #[cfg(test)]

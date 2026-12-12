@@ -3,7 +3,6 @@
 use virtual_daisy::{board::Board, machine::Machine};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const RATE: u32 = 48_014;
 #[allow(dead_code)]
 #[path = "../src/grade.rs"]
 mod grade;

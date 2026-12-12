@@ -49,6 +49,46 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked --manifest-path cpu/Cargo.toml --no-default-features --features "${{ matrix.features }}"
+  libdaisy-blink:
+    name: libDaisy Blink
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: daisyaudio/DaisyExamples
+          ref: 728e93d2fa213df4e2b74160fa02f0f146fede87
+          path: upstream-daisy
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build stock Seed Blink
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+          git -C upstream-daisy submodule update --init libDaisy
+          git -C upstream-daisy/libDaisy submodule update --init Drivers Middlewares
+          make -C upstream-daisy/libDaisy -j2
+          make -C upstream-daisy/seed/Blink -j2 DAISYSP_DIR=
+      - name: Check the onboard LED
+        run: |
+          cargo build --release --locked
+          for board in rev4 rev5 rev7; do
+            target/release/virtual-daisy emulate --board "$board" \
+              --elf upstream-daisy/seed/Blink/build/Blink.elf --duration-ms 400 \
+              --expect-pin PC7=high --expect-register 0xe000ed28=0 --out "blink-results/$board"
+          done
+          target/release/virtual-daisy emulate --board rev5 \
+            --elf upstream-daisy/seed/Blink/build/Blink.elf --duration-ms 850 \
+            --expect-pin PC7=low --expect-register 0xe000ed28=0 --out blink-results/rev5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: libdaisy-blink
+          path: blink-results/
+          if-no-files-found: ignore
   wasm:
     runs-on: ubuntu-latest
     steps:

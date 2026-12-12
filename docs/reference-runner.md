@@ -12,9 +12,6 @@ memory behavior. Renode runs the ARM instructions through a small C# API bridge.
 The runner loads an existing ELF, records audio and peripheral counters, and
 keeps the firmware unchanged.
 
-This started in [Synthphone E](https://github.com/UnitedCode/synth-phone-e-v2-rust).
-It lives here so other Daisy projects can use the same board models.
-
 ## Running firmware
 
 Install Rust, a .NET 8 SDK, CMake, a C compiler, and the portable
@@ -55,8 +52,8 @@ supported.
 1–1000 steps of 10 ms. Input defaults to silence; append a mono or stereo 48014 Hz
 WAV to replay up to 1.1 seconds. Captures contain WAV audio, optional RTT output,
 register counters, runtime logs, and the copied ELF with its SHA256. A successful
-capture means execution completed without an unexpected runtime warning; it does
-not grade the application's behavior or require Synthphone startup messages.
+capture records execution and model diagnostics. Use the artifacts to check
+your own firmware's behavior.
 
 Firmware that never starts audio completes without a WAV; `.wav.stats` reports
 `capture_state=NO_AUDIO_FRAMES`. Unused SDRAM reports `CLOCK_DISABLED`,
@@ -70,7 +67,7 @@ the captured frames share a rate. The `.wav.clock.txt` rate describes the
 recorded frames. The raw SAI and RCC registers describe the end of the run.
 
 Reference boots and probes also have a separate **host wall-time** watchdog:
-180 seconds normally, 600 for keyboard/settings captures. On a slower host, set
+180 seconds by default. On a slower host, set
 `VIRTUAL_DAISY_WALL_SECONDS=300` to choose a finite bound of 1–86,400 seconds per
 process. This does not change virtual duration, CPU/clock settings or quality
 assertions. Inspect the saved `.host.log` and `.progress.txt` before increasing
@@ -79,44 +76,6 @@ the bound: a progressing capture and a stuck guest need different fixes.
 For direct use as a Rust dependency, see the [Rust host guide](rust-host.md).
 
 ## Checks
-
-### Keyboard carrier
-
-The `keyboard` command runs an existing keyboard-keyboard ELF with its carrier's
-15 GPIO-selected analog multiplexers and a baud-paced polling USART1:
-
-```sh
-cargo run --release --locked -- keyboard /path/to/renode-runtime results/keyboard \
-  --elf /path/to/keyboard.elf --board rev7 /path/to/scenario.csv
-```
-
-For the same scenario CSV without Renode, use [native keyboard replay](rust-host.md#replay-keyboard-keyboard).
-
-CSV actions are `at_ns,input,mux_index,channel,microvolts`, `at_ns,save,label`,
-and `at_ns,reset`. Indices are zero-based. Time is monotonic virtual nanoseconds.
-`reset` clears host observations only; it never changes guest state. ADC sources
-follow GPIO mux and decoder outputs, using ideal 0–3.3 V inputs. The fixture
-accepts single-channel, software-triggered ADC conversions. The H7 ADC container
-is corrected to expose channels 0–19, including PA5/channel 19.
-
-The polling UART supports PCLK2, oversampling 16, 8N1 and a 16-byte FIFO plus
-shifter. Unsupported configurations fail explicitly. Transmitted bytes are
-timestamped when the full frame completes. `VIRTUAL_DAISY_UART_INSTANT=1` selects
-an explicitly nonphysical negative control. Keyboard captures default to a
-600-second host time limit; use the wall-time setting above for longer scenarios.
-
-Artifacts include `.keyboard.txt` scan counts/gaps, `.midi.csv` completed bytes,
-RTT output, the unchanged ELF/hash, runtime logs and model provenance. Runtime
-warning checks reject unknown accesses, including ignored byte writes. The
-existing functional I2C timing limitation and single-conversion ADC DISCEN flag
-are documented exceptions; multi-channel/continuous conversion is rejected.
-Scan boundaries are observed from ADC channel 10's GPIO-selected 7→0 sweep.
-
-See the [keyboard diagnostic](https://github.com/UnitedCode/keyboard-keyboard/tree/main/tools/seed-tests)
-for paired stimuli, MIDI and scan gates, and a continuous one-hour scenario.
-The carrier is not a thermal or power model, and instruction timing remains
-uncalibrated. These tests can expose software behavior without proving physical
-board equivalence or ruling out a separate hardware fault.
 
 ### Model regression checks
 
@@ -184,11 +143,7 @@ with the comparison output.
 It applies the same check to a flash guest that requests a system reset before
 configuring SAI.
 
-`cpu`, `storage`, `timing` and `probe` run standalone ARM conformance programs
-and their negative controls. They still take an ELF for artifact provenance, but
-do not test that application's audio. `run`, `startup`, `settings`, `levels` and
-`autotune` retain the Synthphone regression fixtures and their application-specific
-expectations. See the [Synthphone guide](synthphone.md) for those commands.
+`cpu`, `storage`, `timing` and `probe` run the emulator's ARM conformance programs. Use `capture` to run your application and compare its outputs.
 
 The CPU suite includes an ITCM instruction-clock guest. The native adapter reports
 the completed prefix when a peripheral synchronizes time inside a translated
@@ -208,8 +163,7 @@ clock switch. It saves the two GPIO results as `tim2-pwm.tim2-pwm.bin` and
 
 The writeback and interrupt probes erase their temporary machine's internal flash
 through the modeled controller before installing their fixtures. This keeps their
-scratch area independent of the supplied firmware's size. ELF files stay unchanged;
-production audio runs load the original firmware into a separate machine.
+scratch area independent of the supplied firmware's size. The probe operates on its own emulated machine.
 
 The models are functional service scenarios. Instruction timing is not cycle
 accurate, analog behavior is incomplete, and hardware equivalence is unverified.
@@ -223,17 +177,12 @@ checksum-verified file enters the cache. A later attempt replaces an older
 partial or corrupt archive after verifying its replacement; a failed attempt
 cleans up its own staging file. Verified cached archives work offline.
 
-## Rust CPU core and instrument applications
+## Rust CPU core
 
 The reusable ARM interpreter is in [`cpu`](../cpu), with its upstream license and
 independent ARM reference fixtures. It builds for native hosts and WebAssembly.
 Consumers can depend on the `virtual-daisy` board models and `zmu_cortex_m` CPU
 crate from this repository, pinned to the same Git revision.
-
-[Virtual Synthphone E](https://github.com/UnitedCode/virtual-synthphone-e) owns
-the instrument UI, firmware image, Synthphone wiring, audio host, firmware-specific
-instruction translation and website deployment. It uses Virtual Daisy as a
-dependency. This repository does not host an instrument application.
 
 Run the CPU checks separately:
 

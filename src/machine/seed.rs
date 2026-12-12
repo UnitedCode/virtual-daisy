@@ -2,6 +2,7 @@ use super::{
     adc::Scan,
     exti::Exti,
     reference_flash::ReferenceFlash,
+    rng::Rng,
     serial::Serial,
     timer::Timer,
     wire::{I2c, Transfer},
@@ -92,6 +93,7 @@ pub struct Seed {
     pub(super) dtcm: Vec<u8>,
     mux: [u32; 16],
     serial: Serial,
+    rng: Rng,
     timer: Timer,
     timer_pins: (u8, u8),
     i2c: [I2c; 2],
@@ -175,6 +177,7 @@ impl Seed {
             dtcm: vec![0; 131072],
             mux: [0; 16],
             serial: Serial::default(),
+            rng: Rng::default(),
             timer: Timer::default(),
             timer_pins: (0, 0),
             i2c: core::array::from_fn(|_| I2c::default()),
@@ -279,6 +282,7 @@ impl Seed {
     pub(super) fn reset_board(&mut self) -> Result<(), Error> {
         self.preserve_audio_capture();
         self.serial_output.extend(self.serial.reset(self.now));
+        self.rng = Rng::default();
         self.clock.reset();
         self.fmc.reset();
         for (_, p) in self.peripherals.values_mut() {
@@ -329,10 +333,13 @@ impl Seed {
     }
     fn gate(address: u32) -> Option<(u64, u64, u32)> {
         Some(match address {
+            0x48021800..=0x4802180b => (0xdc, 0x84, 1 << 6),
             0x58020000..=0x58022bff => (0xe0, 0x88, 1 << ((address - 0x58020000) / 0x400)),
             0x52004000..=0x52004fff => (0xd4, 0x7c, 1 << 12),
             0x52005000..=0x520053ff => (0xd4, 0x7c, 1 << 14),
-            0x40020000..=0x400203ff | 0x40020800..=0x4002083f => (0xd8, 0x80, 1),
+            0x40020000..=0x400203ff | 0x40020800..=0x4002083f | 0x40020880..=0x40020887 => {
+                (0xd8, 0x80, 1)
+            }
             0x40015800..=0x400158ff => (0xf0, 0x98, 1 << 22),
             0x40011000..=0x400113ff => (0xf0, 0x98, 1 << 4),
             0x40000000..=0x400003ff => (0xe8, 0x90, 1),
@@ -383,6 +390,9 @@ impl Seed {
             self.adc.clear();
             self.adc_results = Default::default();
             self.adc_conversions = [None, None];
+        }
+        if offset == 0x84 && value & (1 << 6) != 0 {
+            self.rng = Rng::default();
         }
         if offset == 0x90 {
             if value & 1 != 0 {
@@ -877,6 +887,9 @@ impl Seed {
             return Err("unsupported peripheral access width");
         }
         match a {
+            // STM32H750 device ID and revision V silicon, independent of the codec profile.
+            0x5c001000 => Ok(0x2003_0450),
+            0x48021800..=0x48021808 => self.rng.read(a - 0x48021800),
             0x58000000..=0x580003ff => self.exti.read(a - 0x58000000),
             0x58000408 | 0x5800040c | 0x58000410 | 0x58000414 => {
                 Ok(u32::from(self.exti.routes[((a - 0x58000408) / 4) as usize]))
@@ -888,6 +901,7 @@ impl Seed {
             0x40011000..=0x4001102c => self.serial.read(a - 0x40011000, self.now),
             0x40000000..=0x40000050 => self.timer.read(a - 0x40000000),
             0x40020800..=0x4002083f => Ok(self.mux[((a - 0x40020800) / 4) as usize]),
+            0x40020880 | 0x40020884 => Ok(0), // Bypassed synchronization cannot overrun.
             0x40005400..=0x40005bff => {
                 self.i2c[((a - 0x40005400) / 0x400) as usize].read((a - 0x40005400) % 0x400)
             }
@@ -955,6 +969,7 @@ impl Seed {
             return Err("unsupported peripheral access width");
         }
         match a {
+            0x48021800..=0x48021808 => self.rng.write(a - 0x48021800, v)?,
             0x58000000..=0x580003ff => self.exti.write(a - 0x58000000, v)?,
             0x58000408 | 0x5800040c | 0x58000410 | 0x58000414 => {
                 self.exti.routes[((a - 0x58000408) / 4) as usize] = v as u16;
@@ -1002,6 +1017,7 @@ impl Seed {
                 }
                 self.mux[((a - 0x40020800) / 4) as usize] = v;
             }
+            0x40020884 => {} // DMAMUX channel synchronization overrun flag clear.
             0x40005400..=0x40005bff => {
                 let bus = ((a - 0x40005400) / 0x400) as usize;
                 let carrier = &mut self.carrier;

@@ -347,6 +347,23 @@ fn automatic_status_polling_reports_unmasked_data_and_stops_on_match_with_irq() 
 }
 
 #[test]
+fn automatic_status_polling_waits_out_flash_reset() {
+    let mut qspi = Qspi::default();
+    qspi.write(0, 1 | (1 << 22), 4).unwrap(); // Enable and stop when matched.
+    qspi.write(4, 22 << 16, 4).unwrap();
+    qspi.write(0x14, 0x166, 4).unwrap();
+    qspi.write(0x14, 0x199, 4).unwrap();
+    qspi.write(0xc, 2, 4).unwrap();
+    qspi.write(0x24, 1, 4).unwrap(); // Wait for WIP to clear.
+    qspi.write(0x28, 0, 4).unwrap();
+    qspi.write(0x14, 0x09000105, 4).unwrap();
+    qspi.advance_time(99_999).unwrap();
+    assert_eq!(qspi.read(8, 4).unwrap() & 0x28, 0x20);
+    qspi.advance_time(100_000).unwrap();
+    assert_eq!(qspi.read(8, 4).unwrap() & 0x28, 0x08);
+}
+
+#[test]
 fn polling_uses_serial_prescaler_frame_length_and_programmed_interval() {
     use virtual_daisy::clock::Rate;
     let mut qspi = Qspi::default();

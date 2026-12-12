@@ -25,7 +25,7 @@ development. Pin the Git revision or a release tag in shared projects:
 
 ```toml
 [dependencies]
-virtual-daisy = { git = "https://github.com/UnitedCode/virtual-daisy", tag = "v0.2.80" }
+virtual-daisy = { git = "https://github.com/UnitedCode/virtual-daisy", tag = "v0.3.0" }
 ```
 
 `rust-host` is enabled by default. Projects using only the peripheral models or
@@ -88,7 +88,7 @@ virtual-daisy emulate --elf firmware.elf --board rev5 --out results/run \
 The sink saves each completed payload to `i2c.csv`. It implements write
 acknowledgement and recording. Use `--rtt` with an ELF that keeps the
 `_SEGGER_RTT` symbol to save raw channel-zero bytes in `firmware.rtt`.
-Use `--expect-rtt "Startup done"` to capture RTT and fail the run if the
+Use `--expect-rtt "ready"` to capture RTT and fail the run if the
 firmware never logs that text. Failed checks keep their capture folder.
 
 For API use, the [recording example](../examples/record_i2c.rs) shows how to
@@ -97,44 +97,6 @@ attach the same sink:
 ```sh
 cargo run --release --locked --example record_i2c -- firmware.elf rev5 1 3c 100
 ```
-
-For a modeled screen and keypad, use a carrier such as the one in the
-separate Virtual Synthphone app.
-
-## Replay Keyboard Keyboard
-
-Use the same Keyboard Keyboard ELF and scenario CSV as the Renode runner:
-
-```sh
-cargo run --release --locked -- keyboard-native \
-  --elf keyboard.elf --board rev7 --scenario actions.csv --out results/keyboard
-```
-
-```csv
-100000000,save,warmup
-100000000,reset
-130000000,input,10,7,2200000
-180000000,input,10,7,1650000
-250000000,save,early
-```
-
-Time is in virtual nanoseconds. `input` sets a zero-based mux and channel in
-microvolts. `save` names a checkpoint. `reset` clears the observed scans and
-completed MIDI bytes while the firmware keeps running.
-
-The result folder includes the input ELF and CSV, a fault report, and
-`keyboard.*.midi.csv` and `keyboard.*.keyboard.txt` for each checkpoint.
-Their MIDI and scan formats match the reference runner. Replay defaults to
-one-cycle instruction pacing. Pass `--instruction-pacing modeled` to compare the
-Rust timing model. Byte timestamps can differ between runtimes.
-
-For startup timing comparisons, add `--adc-timing immediate` to complete ADC
-conversions on the trigger write, as the Renode keyboard runner does. The default
-models sampling and conversion clocks. The report records which mode ran.
-
-Replay models the analog mux wiring and provides an I²C write sink for the OLED.
-If the ELF contains `_SEGGER_RTT`, the runner drains its first up channel into
-`keyboard.rtt`. Keep symbols in the ELF when you need the log.
 
 ## Audio and serial
 
@@ -189,20 +151,21 @@ Firmware can acknowledge the transmit-complete interrupt with `ICR.TCCF`.
 `RQR.TXFRQ` discards queued transmit bytes and lets the frame already on
 the wire finish.
 
-Use `emulate --serial-in actions.csv` to replay the UART rows from a Renode
-scenario. Each row is `step,uart,usart1,byte`. A step is 10 virtual ms,
-the byte is decimal, and rows sharing a step transmit in file order.
+Use `emulate --serial-in actions.csv` to queue USART1 input. Each row is
+`time_ms,byte`. Use decimal bytes. Rows with the same timestamp transmit
+in file order.
 
 ```csv
-4,uart,usart1,145
-4,uart,usart1,57
-4,uart,usart1,127
+40,145
+40,57
+40,127
 ```
 
 This sends a Note On starting at 40 ms. Let the firmware enable USART1 before
 the first action. The Rust host sends bytes at the firmware's configured baud.
-For legacy Renode timing, add `--serial-in-timing immediate`. That queues the
-bytes directly at the requested scenario step, with no wire delay or overrun.
+Existing Renode scenario rows in `step,uart,usart1,byte` format also work.
+Each step represents 10 virtual ms. Use `--serial-in-timing immediate`
+to queue bytes at the timestamp with no wire delay or overrun.
 
 ## Run boundaries and errors
 
@@ -259,8 +222,7 @@ the end of the current CPU interval. Each setting is recorded in `report.txt`.
 when supplied. SDK runners can call
 `machine.set_timing_profile(TimingProfile::Renode)?` before starting the guest.
 
-See the [Renode capture commands](reference-runner.md#compare-stereo-loopback)
-and the [Synthphone results](rust-parity.md#renode-timing-profile).
+See the [two-backend loopback walkthrough](reference-runner.md#compare-stereo-loopback).
 
 ### Compare DMA service timing
 
@@ -270,9 +232,6 @@ transfers on a 1 µs clock, including polls between CPU cycles. By default,
 soon as the modeled bus makes it ready. The CLI records the policy in
 `report.txt`. In an SDK runner, use
 `machine.set_dma_service(DmaService::Renode)?`.
-
-The [Rev5 production comparison](rust-parity.md#rev5-production-waveform)
-shows the effect on the waveform. The two hosts still differ at frame 971.
 
 ## Functional browser execution
 

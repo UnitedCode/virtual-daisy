@@ -130,13 +130,9 @@ mute and reset. The normal serial input path bypasses that pre-ADC stage;
 it must not apply gain/filtering twice. De-emphasis and unsupported sample-clock
 ratios are rejected. This does not reproduce the full ADC/DAC response.
 
-Local validation runs the unmodified production firmware on all three profiles.
-Each profile must
-complete startup, produce valid stereo PCM with correct tuning and continuity,
-and detect silence, lost receive DMA, cacheable buffers and inaccessible DTCM
-faults. Rev5 additionally boots through the ideal line stage. The existing desktop sweep
-and ARM DSP parity tests remain complementary checks. The source references
-and tests are not substitutes for comparing with a board.
+The ARM fixtures and the stereo loopback suite exercise the supported
+board profiles. See the [reference runner](reference-runner.md) for the
+commands and devices covered by those tests.
 
 ## What blocks a hardware-equivalence claim
 
@@ -368,7 +364,7 @@ after capturing the TCG helper's precise unwind PC. Completed stores are replaye
 without duplicate bus service when a later store stalls. This corrects the prior
 unmodeled-context abort. Separate disabled divide/alignment/lazy-save controls
 must exit normally and fail the intended result gate. `cpu` runs this focused
-suite; `probe` and `run` also include it.
+suite; `probe` also includes it.
 
 The Rust bus bridge now distinguishes documented QSPI/FLASH error responses
 from missing or unsupported behavior. [RM0433 sections23.3.14 and4.5.1/4.7.12](https://www.st.com/resource/en/reference_manual/rm0433-stm32h742-stm32h743-753-and-stm32h750-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)
@@ -525,12 +521,10 @@ then checks fresh results after maintenance. It also waits for the mapped-timeou
 interrupt, including an earlier deadline after the kernel clock accelerates.
 Masked-NVIC, corrupt-data and stale-scheduled-timer controls must fail specific Rust result
 gates after a successful process exit. ARM-written buffers and their grades are
-preserved as `*.storage*.bin` and `*.storage*.txt`. The full suite and `probe`
-include these checks; `storage` runs them alone.
+preserved as `*.storage*.bin` and `*.storage*.txt`. `probe` includes these checks; `storage` runs them alone.
 
 The conformance report records the requested run scope and hashes the native
 model, platform, core manifest, managed host and Python-disabled managed engine.
-Its required full-suite list does not claim those checks ran in a focused mode;
 the mode's success summary states the actual scope.
 
 The v9 report distinguishes FMC's shared SDRAM service port from independent

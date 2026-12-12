@@ -45,7 +45,7 @@ fn explicit_elf_overrides_the_environment_and_rejects_non_elf_input() {
 }
 
 #[test]
-fn audio_measurements_work_without_the_synthphone_dsp_crate() {
+fn audio_measurements_detect_tone_and_signal_levels() {
     let samples = virtual_daisy::audio::tone(220.0, 0.5, &[(1, 0.2)]);
     let metrics = virtual_daisy::audio::metrics(&samples);
     assert!((metrics.rms - 0.2 / 2_f64.sqrt()).abs() < 0.001);
