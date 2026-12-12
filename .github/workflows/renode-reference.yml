@@ -1,25 +1,19 @@
-name: Renode reference
+name: Refresh Renode reference captures
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - ".github/workflows/renode-reference.yml"
-      - "Cargo.*"
-      - "bridge/**"
-      - "cpu/**"
-      - "examples/compare_audio.rs"
-      - "guests/**"
-      - "src/**"
-      - "tests/arm_guests.rs"
 
 permissions:
   contents: read
 
 jobs:
-  compare:
+  reference:
+    name: Run the pinned reference tool
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: reference-tool
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_RELEASE_LTO: "false"
@@ -29,6 +23,11 @@ jobs:
       RENODE_RUNTIME: ${{ github.workspace }}/target/renode
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Build the archived tool. The current tree and ordinary CI use Rust.
+          ref: 0163704fec703369c78de0f81c9e167177e3aa5c
+          path: reference-tool
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: thumbv7em-none-eabihf
@@ -50,9 +49,9 @@ jobs:
             guests/audio_dma.rs -o "$RUNNER_TEMP/firmware.elf"
       - name: Capture Renode probe results
         run: |
-          cargo run --release --locked -- cpu "$RENODE_RUNTIME" "$VIRTUAL_DAISY_REFERENCE" \
+          cargo run --release --locked -- probe "$RENODE_RUNTIME" "$VIRTUAL_DAISY_REFERENCE" \
             --board rev5 --elf "$RUNNER_TEMP/firmware.elf"
-          cat "$VIRTUAL_DAISY_REFERENCE/cpu-summary.txt" >> "$GITHUB_STEP_SUMMARY"
+          cat "$VIRTUAL_DAISY_REFERENCE/probe-summary.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Compare Rust guest results
         run: cargo test --locked --release --test arm_guests -- --ignored
       - name: Compare the complete stereo loopback capture
@@ -83,9 +82,13 @@ jobs:
             ${{ env.VIRTUAL_DAISY_REFERENCE }}/*.txt
             ${{ env.VIRTUAL_DAISY_REFERENCE }}/loopback/*.log
             ${{ env.VIRTUAL_DAISY_REFERENCE }}/loopback/capture.wav
-            ${{ env.VIRTUAL_DAISY_LOOPBACK_OUT }}/*.wav
+            ${{ env.VIRTUAL_DAISY_REFERENCE }}/loopback/*.timing.txt
+            ${{ env.VIRTUAL_DAISY_LOOPBACK_OUT }}/input.wav
+            ${{ env.VIRTUAL_DAISY_LOOPBACK_OUT }}/firmware.elf
             ${{ env.VIRTUAL_DAISY_REFERENCE }}/reset-loopback/*.log
             ${{ env.VIRTUAL_DAISY_REFERENCE }}/reset-loopback/capture.wav
-            ${{ env.VIRTUAL_DAISY_RESET_OUT }}/*.wav
+            ${{ env.VIRTUAL_DAISY_REFERENCE }}/reset-loopback/*.timing.txt
+            ${{ env.VIRTUAL_DAISY_RESET_OUT }}/input.wav
+            ${{ env.VIRTUAL_DAISY_RESET_OUT }}/firmware.elf
           if-no-files-found: ignore
           retention-days: 14
